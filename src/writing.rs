@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use crate::{
     goals::{self, Goals},
+    manage::{Dragged, Item, Landing, Managing},
     notes::SceneNotes,
     panel::{Changed, ScenePanel},
     progress::{Numbers, Progress, ProgressEvent},
@@ -41,11 +42,12 @@ pub struct HomeRequested;
 impl EventEmitter<HomeRequested> for WritingPage {}
 
 pub struct WritingPage {
-    project: OpenProject,
-    current: usize,
+    pub(crate) project: OpenProject,
+    pub(crate) current: usize,
     /// Chapters folded shut in the sidebar.
-    folded: HashSet<String>,
-    notice: Option<String>,
+    pub(crate) folded: HashSet<String>,
+    pub(crate) managing: Managing,
+    pub(crate) notice: Option<String>,
     scene: OpenScene,
     stats: Stats,
     progress: Entity<Progress>,
@@ -53,8 +55,8 @@ pub struct WritingPage {
     /// Counts every save asked for, so an old one can't replace a new one.
     revision: u64,
     save_failed: bool,
-    /// The scene became a copy, so the name at the top is out of date.
-    name_is_old: bool,
+    /// The scene was renamed or became a copy, so the name at the top is out of date.
+    pub(crate) name_is_old: bool,
     /// Something changed since the last save was started.
     unsaved: bool,
     /// A save that is waiting or running.
@@ -71,6 +73,12 @@ struct OpenScene {
     /// Where the notes should be. If saving put them elsewhere, it made a copy.
     notes_path: PathBuf,
     _events: [Subscription; 3],
+}
+
+/// Where the open scene was before a change to the project.
+pub(crate) struct OpenFile {
+    path: PathBuf,
+    notes: PathBuf,
 }
 
 /// Everything read from disk for a scene, before any of it is shown.
@@ -193,6 +201,7 @@ impl WritingPage {
                 project,
                 current,
                 folded: HashSet::new(),
+                managing: Managing::default(),
                 notice: None,
                 revision: 0,
                 save_failed: false,
@@ -203,13 +212,13 @@ impl WritingPage {
         }))
     }
 
-    fn show_progress(&self, cx: &mut Context<Self>) {
+    pub(crate) fn show_progress(&self, cx: &mut Context<Self>) {
         let numbers = numbers(&self.project, self.stats);
         self.progress
             .update(cx, |progress, cx| progress.show(numbers, cx));
     }
 
-    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.scene
             .editor
             .update(cx, |editor, cx| editor.focus(window, cx));
@@ -354,7 +363,7 @@ impl WritingPage {
         }
     }
 
-    fn show_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match Files::read(&self.project, &self.project.scenes[index]) {
             Ok(files) => {
                 self.stats = Stats::of(&files.text);
@@ -373,7 +382,12 @@ impl WritingPage {
         cx.notify();
     }
 
-    fn choose_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose_scene(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if index != self.current && self.leave(window, cx) {
             self.show_scene(index, window, cx);
         }
@@ -436,17 +450,10 @@ impl WritingPage {
             return true;
         }
         cx.notify();
-        let old_notes = self.project.notes_path(&self.project.scenes[self.current]);
+        let file = self.open_file();
         match self.project.rename_scene(self.current, &typed) {
             Ok(()) => {
-                let path = self.project.full_path(&self.project.scenes[self.current]);
-                self.scene.file().moved_to(path);
-                // Notes that were saved as a copy stay where they are.
-                if self.scene.notes_path == old_notes {
-                    let path = self.project.notes_path(&self.project.scenes[self.current]);
-                    self.scene.notes_file().moved_to(path.clone());
-                    self.scene.notes_path = path;
-                }
+                self.find_open_scene(file);
                 self.notice = None;
                 true
             }
@@ -457,6 +464,38 @@ impl WritingPage {
                     .update(cx, |name, cx| name.set_value(old, window, cx));
                 false
             }
+        }
+    }
+
+    /// The open scene as it is now, to pass to `find_open_scene` after a change.
+    pub(crate) fn open_file(&self) -> OpenFile {
+        let scene = &self.project.scenes[self.current];
+        OpenFile {
+            path: self.project.full_path(scene),
+            notes: self.project.notes_path(scene),
+        }
+    }
+
+    /// Scenes were moved or renamed. Finds the open one again, so that it goes
+    /// on being saved in the right place.
+    pub(crate) fn find_open_scene(&mut self, old: OpenFile) {
+        // The project follows the open scene when its path changes.
+        let Some(index) = self.project.remembered() else {
+            return;
+        };
+        self.current = index;
+        let scene = &self.project.scenes[index];
+        let (path, notes) = (
+            self.project.full_path(scene),
+            self.project.notes_path(scene),
+        );
+        if path != old.path {
+            self.scene.file().moved_to(path);
+        }
+        // Notes that were saved as a copy stay where they are.
+        if notes != old.notes && self.scene.notes_path == old.notes {
+            self.scene.notes_file().moved_to(notes.clone());
+            self.scene.notes_path = notes;
         }
     }
 
@@ -476,13 +515,17 @@ impl WritingPage {
             .min_h_0()
             .overflow_y_scroll()
             .px(px(8.))
-            .pt(px(4.));
+            .pt(px(4.))
+            .on_drop(cx.listener(|page, dragged: &Dragged, window, cx| {
+                page.drop_scene(dragged, window, cx)
+            }));
         for (chapter, scenes) in self.project.chapters() {
             let folded = self.folded.contains(chapter);
             list = list.child(self.chapter_row(chapter, &scenes, folded, cx));
             if !folded {
-                for index in scenes {
-                    list = list.child(self.scene_row(index, cx));
+                for (i, &index) in scenes.iter().enumerate() {
+                    let next = scenes.get(i + 1).copied();
+                    list = list.child(self.scene_row(index, next, cx));
                 }
             }
         }
@@ -561,15 +604,39 @@ impl WritingPage {
             chapter => chapter.replace('/', " / "),
         };
         let chapter = chapter.to_string();
+        let item = Item::Chapter(chapter.clone());
+        // Dropping on a chapter puts the scene first, or last if it's folded.
+        let first = scenes.first().filter(|_| !folded);
+        let landing = Landing {
+            chapter: chapter.clone(),
+            before: first.map(|&i| self.project.scenes[i].path.clone()),
+        };
+        let lands_here = folded && self.lands(&landing, cx);
         sidebar_row(SharedString::from(format!("chapter {chapter}")))
             .gap(px(6.))
+            .when(lands_here || self.has_menu(&item), |row| row.bg(rgb(HOVER)))
+            .on_drag_move(
+                cx.listener(move |page, event: &DragMoveEvent<Dragged>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        let dragged = event.drag(cx).path.clone();
+                        page.drag_over(&dragged, landing.clone(), cx);
+                    }
+                }),
+            )
+            // Scenes outside any folder aren't a real chapter.
+            .when(!chapter.is_empty(), |row| {
+                let item = item.clone();
+                row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                        page.open_menu(item.clone(), event.position, window, cx)
+                    }),
+                )
+            })
             .child(icon(arrow).size(px(20.)).text_color(rgb(TEXT_MUTED)))
             .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                self.row_name(&item, label)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
                 div()
@@ -586,10 +653,89 @@ impl WritingPage {
             }))
     }
 
-    fn scene_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Whether a scene being dragged would go here.
+    fn lands(&self, here: &Landing, cx: &App) -> bool {
+        cx.has_active_drag() && self.managing.landing.as_ref() == Some(here)
+    }
+
+    fn has_menu(&self, item: &Item) -> bool {
+        matches!(&self.managing.menu, Some(menu) if menu.item == *item)
+    }
+
+    /// The name in a row, or a field to change it.
+    fn row_name(&self, item: &Item, name: String) -> Div {
+        let row = div().flex_1().min_w_0();
+        match &self.managing.renaming {
+            Some(renaming) if renaming.item == *item => row
+                .ml(px(-8.))
+                .rounded(px(6.))
+                .bg(rgb(BACKGROUND))
+                .border_1()
+                .border_color(rgb(TEXT_MUTED))
+                .child(
+                    Input::new(&renaming.field)
+                        .appearance(false)
+                        .aria_label("New name")
+                        .h(px(30.))
+                        .px(px(7.))
+                        .text_size(px(16.)),
+                ),
+            _ => row.truncate().child(name),
+        }
+    }
+
+    fn scene_row(
+        &self,
+        index: usize,
+        next: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let scene = &self.project.scenes[index];
+        let item = Item::Scene(scene.path.clone());
+        let dragged = Dragged {
+            path: scene.path.clone(),
+            name: scene.name().into(),
+        };
+        let landing = |before: Option<&Scene>| Landing {
+            chapter: scene.chapter().into(),
+            before: before.map(|scene| scene.path.clone()),
+        };
+        let above = landing(Some(scene));
+        let below = landing(next.map(|i| &self.project.scenes[i]));
+        let line_above = self.lands(&above, cx);
+        let line_below = next.is_none() && self.lands(&below, cx);
+        let is_dragged =
+            cx.has_active_drag() && self.managing.dragged.as_ref() == Some(&scene.path);
+        let is_renaming = matches!(&self.managing.renaming, Some(r) if r.item == item);
         let open = index == self.current;
         let colour = if open { TEXT } else { TEXT_MUTED };
         sidebar_row(("scene", index))
+            .relative()
+            .when(is_dragged, |row| row.opacity(0.4))
+            .when(self.has_menu(&item) && !open, |row| row.bg(rgb(HOVER)))
+            .when(line_above, |row| row.child(landing_line().top(px(-3.))))
+            .when(line_below, |row| row.child(landing_line().bottom(px(-3.))))
+            // While renaming, dragging selects the text instead.
+            .when(!is_renaming, |row| {
+                row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            })
+            .on_drag_move(
+                cx.listener(move |page, event: &DragMoveEvent<Dragged>, _, cx| {
+                    let pointer = event.event.position;
+                    if event.bounds.contains(&pointer) {
+                        let dragged = event.drag(cx).path.clone();
+                        let top_half = pointer.y < event.bounds.center().y;
+                        let landing = if top_half { &above } else { &below };
+                        page.drag_over(&dragged, landing.clone(), cx);
+                    }
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, {
+                let item = item.clone();
+                cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                    page.open_menu(item.clone(), event.position, window, cx)
+                })
+            })
             .pl(px(32.))
             .gap(px(10.))
             .text_color(rgb(colour))
@@ -601,13 +747,12 @@ impl WritingPage {
                     .size(px(20.))
                     .text_color(rgb(colour)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(self.project.scenes[index].name().to_string()),
-            )
-            .on_click(cx.listener(move |page, _, window, cx| page.choose_scene(index, window, cx)))
+            .child(self.row_name(&item, scene.name().to_string()))
+            .when(!is_renaming, |row| {
+                row.on_click(
+                    cx.listener(move |page, _, window, cx| page.choose_scene(index, window, cx)),
+                )
+            })
     }
 
     fn page(&self) -> impl IntoElement {
@@ -663,6 +808,11 @@ impl Render for WritingPage {
         div()
             .relative()
             .size_full()
+            .capture_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && page.cancel(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
             .child(
@@ -730,16 +880,20 @@ impl Render for WritingPage {
                         )
                     }),
             )
-            .children(self.notice.clone().map(|message| {
+            .child(
                 div()
                     .absolute()
                     .bottom(px(24.))
                     .left(px(264.))
-                    .right(px(24.))
+                    .right(px(if self.project.panel_open() { 304. } else { 24. }))
                     .flex()
-                    .justify_center()
-                    .child(notice(message))
-            }))
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(self.notice.clone().map(notice))
+                    .children(self.undo_message(cx)),
+            )
+            .children(self.menu(cx))
     }
 }
 
@@ -762,6 +916,17 @@ fn save_both(
     let scene = lock(file).save(text, revision);
     let notes = notes.map_or(Ok(()), |notes| lock(notes_file).save(&notes, revision));
     scene.and(notes)
+}
+
+/// Shows where a dragged scene will land.
+fn landing_line() -> Div {
+    div()
+        .absolute()
+        .left(px(32.))
+        .right(px(8.))
+        .h(px(2.))
+        .rounded(px(1.))
+        .bg(rgb(TEXT))
 }
 
 fn sidebar_row(id: impl Into<ElementId>) -> impl Clickable {
