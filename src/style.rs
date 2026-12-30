@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 gpui_kit::assets::icon_assets!(pub Icons, [
-    Book, ChevronDown, ChevronRight, FileText, Files, FolderOpen, House, Library, Plus, Settings,
+    Book, ChevronDown, ChevronRight, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings,
 ]);
 
 pub const BACKGROUND: u32 = 0x2e2f31;
