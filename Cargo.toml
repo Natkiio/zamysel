@@ -6,6 +6,7 @@ rust-version = "1.100" # GPUI 0.3 needs it
 
 [dependencies]
 gpui-kit = "1.2.0"
+jiff = "1.1.1" # dates; the UI toolkit already uses it
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 

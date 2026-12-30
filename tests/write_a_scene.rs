@@ -155,6 +155,53 @@ fn main() {
     assert_eq!(notes.matches("## Note\n").count(), 2);
     writer.takes_picture("4-writing");
 
+    // Stats and Goals are folded until they're wanted.
+    let settings = || read("zamysel.toml");
+    let scene_notes = || read("Scene notes/Chapter 2/Arrival.md");
+    assert!(!writer.sees("scene-goal"));
+    writer.clicks("stats");
+    writer.clicks("goals");
+    writer.clicks("scene-goal");
+    writer.types("800");
+    writer.clicks("project-goal");
+    writer.types("10000");
+    writer.clicks("deadline");
+    writer.types("07/08/2027");
+    writer.presses("enter");
+    writer.waits(2);
+    assert!(scene_notes().starts_with("## Goal\n\n800\n\n## The idea"));
+    assert!(settings().contains("goal = 10000"));
+    assert!(settings().contains("deadline = \"2027-08-07\""));
+    writer.takes_picture("4b-goals");
+    // Letters aren't a goal, so the old one stays. Clearing the field removes it.
+    writer.clicks("scene-goal");
+    writer.presses("cmd-a");
+    writer.types("lots");
+    writer.waits(2);
+    assert!(scene_notes().starts_with("## Goal\n\n800\n\n## The idea"));
+    writer.presses("cmd-a");
+    writer.presses("backspace");
+    writer.presses("enter");
+    writer.waits(2);
+    assert!(!scene_notes().contains("## Goal"));
+    writer.clicks("scene-goal");
+    writer.types("800");
+    writer.presses("enter");
+    // The next scene has no goal of its own, and this one keeps its goal.
+    writer.clicks(("scene", 0usize));
+    writer.takes_picture("4c-no-goal");
+    writer.types(" ");
+    writer.waits(2);
+    assert!(!book.join("Scene notes/Chapter 1").exists());
+    writer.clicks(("scene", 2usize));
+    assert!(scene_notes().starts_with("## Goal\n\n800"));
+    writer.clicks("scene-goal");
+    writer.presses("enter");
+    writer.waits(2);
+    assert!(scene_notes().starts_with("## Goal\n\n800"));
+    writer.clicks("goals");
+    writer.clicks("stats");
+
     // Notes follow a rename, and stay with their own scene.
     writer.clicks("scene-name");
     writer.presses("cmd-a");
@@ -177,6 +224,26 @@ fn main() {
     writer.presses("cmd-a");
     writer.types("Arrival");
     writer.presses("enter");
+
+    // Another app changes the notes while they're open. Both are kept.
+    let notes = book.join("Scene notes/Chapter 2/Arrival.md");
+    fs::write(&notes, "## Note\n\nFrom Obsidian.\n").unwrap();
+    writer.clicks(("note", 0usize));
+    writer.presses("cmd-right");
+    writer.types("?");
+    writer.waits(2);
+    assert!(
+        fs::read_to_string(&notes)
+            .unwrap()
+            .contains("From Obsidian.")
+    );
+    let ours = notes.with_file_name("Arrival (Zamysel copy).md");
+    let ours_text = fs::read_to_string(&ours).unwrap();
+    assert!(ours_text.contains("twelfth clock?!?"), "{ours_text}");
+    // Put things back for the rest of the story.
+    writer.clicks(("scene", 0usize));
+    fs::rename(&ours, &notes).unwrap();
+    writer.clicks(("scene", 2usize));
 
     // The panel closes, and stays closed next time.
     writer.clicks("toggle-panel");
@@ -204,6 +271,7 @@ fn main() {
     assert_eq!(read("Chapter 2/Arrival.md"), "From Obsidian.");
     assert!(read("Chapter 2/Arrival (Zamysel copy).md").ends_with("It stopped. Mine."));
     writer.takes_picture("6-copy");
+    assert!(read("Scene notes/Chapter 2/Arrival (Zamysel copy).md").contains("## Goal\n\n800"));
     let copied = read("Scene notes/Chapter 2/Arrival (Zamysel copy).md");
     assert_eq!(copied, read("Scene notes/Chapter 2/Arrival.md"));
     writer.clicks("home");

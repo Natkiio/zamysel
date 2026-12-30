@@ -14,6 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    goals::Goals,
     project::{Project, RECENT_LIMIT},
     text::{count_words, last_sentence},
 };
@@ -63,6 +64,7 @@ impl Library {
             },
             folder,
             scenes: Vec::new(),
+            unsaved_goals: false,
         };
         project.add_scene("Chapter 1")?;
         Ok(project.folder)
@@ -126,6 +128,9 @@ fn fill_card(project: &mut Project, folder: &Path, settings: Settings) {
 struct Settings {
     title: String,
     goal: Option<u32>,
+    /// Kept as text, such as `2027-08-07`, so a mistake in a file edited by
+    /// hand can't stop the project opening.
+    deadline: Option<String>,
     /// Seconds since 1970.
     last_opened: u64,
     last_scene: Option<String>,
@@ -186,6 +191,8 @@ pub struct OpenProject {
     folder: PathBuf,
     settings: Settings,
     pub scenes: Vec<Scene>,
+    /// The goals have changed since the settings were saved.
+    unsaved_goals: bool,
 }
 
 impl OpenProject {
@@ -209,6 +216,7 @@ impl OpenProject {
             folder,
             settings,
             scenes: Vec::new(),
+            unsaved_goals: false,
         };
         project.rescan();
         project
@@ -234,6 +242,37 @@ impl OpenProject {
     pub fn set_panel_open(&mut self, open: bool) -> Result<()> {
         self.settings.panel_closed = !open;
         self.write_settings()
+    }
+
+    /// Words in the whole project.
+    pub fn words(&self) -> u32 {
+        self.scenes.iter().map(|scene| scene.words as u32).sum()
+    }
+
+    /// The project's goals. A scene's own goal is kept with its notes.
+    pub fn goals(&self) -> Goals {
+        Goals {
+            scene: None,
+            project: self.settings.goal.filter(|&goal| goal > 0),
+            deadline: self.settings.deadline.as_ref().and_then(|d| d.parse().ok()),
+        }
+    }
+
+    /// Saved by the next `save_goals`.
+    pub fn set_goals(&mut self, goals: Goals) {
+        let old = self.goals();
+        if (old.project, old.deadline) != (goals.project, goals.deadline) {
+            self.settings.goal = goals.project;
+            self.settings.deadline = goals.deadline.map(|date| date.to_string());
+            self.unsaved_goals = true;
+        }
+    }
+
+    pub fn save_goals(&mut self) -> Result<()> {
+        match self.unsaved_goals {
+            true => self.write_settings(),
+            false => Ok(()),
+        }
     }
 
     /// The scene the writer was last in, or the first one.
@@ -377,7 +416,9 @@ impl OpenProject {
         self.settings.order = self.scenes.iter().map(|scene| scene.path.clone()).collect();
         let text = toml::to_string(&self.settings).map_err(|e| problem("save the order", e))?;
         write_safely(&self.folder.join(SETTINGS_FILE), &text)
-            .map_err(|e| problem("save the order of your scenes", e))
+            .map_err(|e| problem("save the project's settings", e))?;
+        self.unsaved_goals = false;
+        Ok(())
     }
 }
 
@@ -598,6 +639,38 @@ mod tests {
         let project = OpenProject::open(&folder).unwrap();
         assert_eq!(project.title(), "The Clockmaker");
         assert_eq!(names(&project), ["Chapter 1/Scene 1.md"]);
+    }
+
+    #[test]
+    fn project_goals_are_kept() {
+        let (_dir, library) = library();
+        let folder = library.create("Book").unwrap();
+        let mut project = OpenProject::open(&folder).unwrap();
+        assert_eq!(project.goals(), Goals::default());
+        let goals = Goals {
+            scene: None,
+            project: Some(10_000),
+            deadline: Some(jiff::civil::date(2027, 8, 7)),
+        };
+        project.set_goals(goals);
+        project.save_goals().unwrap();
+        assert_eq!(OpenProject::open(&folder).unwrap().goals(), goals);
+        assert_eq!(library.recent()[0].goal, Some(10_000));
+    }
+
+    #[test]
+    fn a_damaged_deadline_does_not_stop_the_project_opening() {
+        let (_dir, library) = library();
+        let folder = library.create("Book").unwrap();
+        let settings = folder.join(SETTINGS_FILE);
+        fs::write(
+            &settings,
+            "title = \"Book\"\ndeadline = \"soon\"\ngoal = 0\n",
+        )
+        .unwrap();
+        let project = OpenProject::open(&folder).unwrap();
+        assert_eq!(project.goals(), Goals::default());
+        assert!(fs::read_to_string(settings).unwrap().contains("soon"));
     }
 
     #[test]

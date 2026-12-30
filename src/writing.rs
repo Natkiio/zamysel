@@ -17,12 +17,14 @@ use gpui_kit::{
 };
 
 use crate::{
+    goals::{self, Goals},
     notes::SceneNotes,
     panel::{Changed, ScenePanel},
+    progress::{Numbers, Progress, ProgressEvent},
     project::with_commas,
+    stats::Stats,
     store::{self, OpenProject, Scene, SceneFile},
     style::*,
-    text::count_words,
 };
 
 fn lock(file: &Mutex<SceneFile>) -> MutexGuard<'_, SceneFile> {
@@ -45,6 +47,9 @@ pub struct WritingPage {
     folded: HashSet<String>,
     notice: Option<String>,
     scene: OpenScene,
+    stats: Stats,
+    progress: Entity<Progress>,
+    _progress_events: Subscription,
     /// Counts every save asked for, so an old one can't replace a new one.
     revision: u64,
     save_failed: bool,
@@ -154,21 +159,54 @@ impl OpenScene {
 
 impl WritingPage {
     pub fn open(folder: &Path, window: &mut Window, cx: &mut App) -> store::Result<Entity<Self>> {
-        let project = OpenProject::open(folder)?;
+        let mut project = OpenProject::open(folder)?;
         let current = project.last_scene();
         let files = Files::read(&project, &project.scenes[current])?;
-        Ok(cx.new(|cx| Self {
-            scene: OpenScene::new(files, window, cx),
-            project,
-            current,
-            folded: HashSet::new(),
-            notice: None,
-            revision: 0,
-            save_failed: false,
-            name_is_old: false,
-            unsaved: false,
-            saving: None,
+        let stats = Stats::of(&files.text);
+        project.scenes[current].words = stats.words;
+        Ok(cx.new(|cx| {
+            let numbers = numbers(&project, stats);
+            let goals = Goals {
+                scene: files.notes.goal,
+                ..project.goals()
+            };
+            let progress = cx.new(|cx| Progress::new(numbers, goals, window, cx));
+            let progress_events = cx.subscribe_in(
+                &progress,
+                window,
+                |page: &mut Self, _, event, window, cx| match event {
+                    ProgressEvent::GoalsChanged(goals) => {
+                        page.project.set_goals(*goals);
+                        page.scene
+                            .panel
+                            .update(cx, |panel, _| panel.set_goal(goals.scene));
+                        page.changed(cx);
+                    }
+                    ProgressEvent::Done => page.focus_editor(window, cx),
+                },
+            );
+            Self {
+                scene: OpenScene::new(files, window, cx),
+                stats,
+                progress,
+                _progress_events: progress_events,
+                project,
+                current,
+                folded: HashSet::new(),
+                notice: None,
+                revision: 0,
+                save_failed: false,
+                name_is_old: false,
+                unsaved: false,
+                saving: None,
+            }
         }))
+    }
+
+    fn show_progress(&self, cx: &mut Context<Self>) {
+        let numbers = numbers(&self.project, self.stats);
+        self.progress
+            .update(cx, |progress, cx| progress.show(numbers, cx));
     }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,16 +242,16 @@ impl WritingPage {
             }) else {
                 return;
             };
-            let (result, words) = cx
+            let (result, stats) = cx
                 .background_spawn(async move {
                     let text = text.to_string();
                     let result = save_both(&file, &text, &notes_file, notes, revision);
-                    (result, count_words(&text))
+                    (result, Stats::of(&text))
                 })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.saving = None;
-                if !page.after_save(result, words, cx) {
+                if !page.after_save(result, stats, cx) {
                     page.save_soon(TRY_AGAIN_AFTER, cx);
                 } else if page.unsaved {
                     page.save_soon(SAVE_EVERY, cx);
@@ -236,7 +274,7 @@ impl WritingPage {
         let (file, notes_file) = (&self.scene.file, &self.scene.notes_file);
         let result = save_both(file, &text, notes_file, notes, self.revision);
         self.unsaved = false;
-        let saved = self.after_save(result, count_words(&text), cx);
+        let saved = self.after_save(result, Stats::of(&text), cx);
         if !saved {
             self.save_soon(TRY_AGAIN_AFTER, cx);
         }
@@ -246,7 +284,7 @@ impl WritingPage {
     fn after_save(
         &mut self,
         result: store::Result<()>,
-        words: usize,
+        stats: Stats,
         cx: &mut Context<Self>,
     ) -> bool {
         cx.notify();
@@ -265,7 +303,9 @@ impl WritingPage {
         if path != self.project.full_path(&self.project.scenes[self.current]) {
             self.moved_to_copy(&path);
         }
-        self.project.scenes[self.current].words = words;
+        self.project.scenes[self.current].words = stats.words;
+        self.stats = stats;
+        self.show_progress(cx);
 
         let notes_path = self.scene.notes_file().path().to_path_buf();
         if notes_path != self.scene.notes_path {
@@ -274,6 +314,12 @@ impl WritingPage {
                 "Another app changed this scene's notes. Both versions are in the Scene notes folder."
                     .into(),
             );
+        }
+        // Wait for a pause, so typing never waits for this.
+        if !self.unsaved
+            && let Err(problem) = self.project.save_goals()
+        {
+            self.notice = Some(problem);
         }
         true
     }
@@ -311,9 +357,16 @@ impl WritingPage {
     fn show_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match Files::read(&self.project, &self.project.scenes[index]) {
             Ok(files) => {
+                self.stats = Stats::of(&files.text);
+                self.project.scenes[index].words = self.stats.words;
                 self.scene = OpenScene::new(files, window, cx);
                 self.current = index;
                 self.notice = self.project.remember_scene(index).err();
+                let numbers = numbers(&self.project, self.stats);
+                let goal = self.scene.panel.read(cx).goal();
+                self.progress.update(cx, |progress, cx| {
+                    progress.show_scene(numbers, goal, window, cx)
+                });
             }
             Err(problem) => self.notice = Some(problem),
         }
@@ -664,7 +717,17 @@ impl Render for WritingPage {
                     .child(self.sidebar(cx))
                     .child(self.page())
                     .when(self.project.panel_open(), |row| {
-                        row.child(self.scene.panel.clone())
+                        row.child(
+                            div()
+                                .w(px(280.))
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .bg(rgb(CARD))
+                                .child(div().flex_1().min_h_0().child(self.scene.panel.clone()))
+                                .child(self.progress.clone()),
+                        )
                     }),
             )
             .children(self.notice.clone().map(|message| {
@@ -677,6 +740,14 @@ impl Render for WritingPage {
                     .justify_center()
                     .child(notice(message))
             }))
+    }
+}
+
+fn numbers(project: &OpenProject, scene: Stats) -> Numbers {
+    Numbers {
+        scene,
+        project_words: project.words(),
+        today: goals::today(),
     }
 }
 

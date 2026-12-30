@@ -14,6 +14,8 @@ pub struct Changed;
 impl EventEmitter<Changed> for ScenePanel {}
 
 pub struct ScenePanel {
+    /// Shown under Goals, but saved with the notes.
+    goal: Option<u32>,
     idea: Field,
     notes: Vec<Field>,
     /// Nothing is written to disk until the writer changes something.
@@ -28,6 +30,7 @@ struct Field {
 impl ScenePanel {
     pub fn new(notes: SceneNotes, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            goal: notes.goal,
             idea: Self::field(notes.idea, "What is this scene about?", window, cx),
             notes: notes
                 .notes
@@ -67,11 +70,21 @@ impl ScenePanel {
         }
     }
 
+    pub fn goal(&self) -> Option<u32> {
+        self.goal
+    }
+
+    pub fn set_goal(&mut self, goal: Option<u32>) {
+        self.changed |= goal != self.goal;
+        self.goal = goal;
+    }
+
     /// What to save, or `None` if nothing has been changed.
     pub fn to_save(&self, cx: &App) -> Option<String> {
         let text = |field: &Field| field.text.read(cx).value().to_string();
         self.changed.then(|| {
             SceneNotes {
+                goal: self.goal,
                 idea: text(&self.idea),
                 notes: self.notes.iter().map(text).collect(),
             }
@@ -101,12 +114,9 @@ impl Render for ScenePanel {
         div()
             .id("scene-panel")
             .test_support()
-            .w(px(280.))
-            .flex_none()
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(CARD))
             .child(
                 div()
                     .mx(px(16.))

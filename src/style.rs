@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 gpui_kit::assets::icon_assets!(pub Icons, [
-    Book, ChevronDown, ChevronRight, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings,
+    Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings, Target,
 ]);
 
 pub const BACKGROUND: u32 = 0x2e2f31;
@@ -20,6 +20,8 @@ pub const TEXT_SOFT: u32 = 0xebebeb;
 pub const TEXT_MUTED: u32 = 0xaeafaf;
 pub const BUTTON: u32 = 0xe6e6e8;
 pub const BUTTON_HOVER: u32 = 0xffffff;
+/// The filled part of a goal's bar.
+pub const BAR: u32 = 0xd5d6d8;
 pub const WARNING: u32 = 0xf0c674;
 
 /// Gives the toolkit's text fields our colours.
