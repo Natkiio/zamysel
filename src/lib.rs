@@ -1,8 +1,10 @@
 //! Zamysel: a calm writing app for fiction.
 
 // The core: plain Rust, with no drawing code.
+pub mod goals;
 pub mod notes;
 pub mod project;
+pub mod stats;
 pub mod store;
 pub mod text;
 
@@ -10,5 +12,6 @@ pub mod text;
 pub mod app;
 pub mod home;
 pub mod panel;
+pub mod progress;
 pub mod style;
 pub mod writing;
