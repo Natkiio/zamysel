@@ -18,6 +18,8 @@ pub const LINE: u32 = 0x5c5d5f;
 pub const TEXT: u32 = 0xffffff;
 pub const TEXT_SOFT: u32 = 0xebebeb;
 pub const TEXT_MUTED: u32 = 0xaeafaf;
+/// Text at 30%, for everything but the paragraph being written.
+pub const FADED: u32 = 0x6d6d6f;
 pub const BUTTON: u32 = 0xe6e6e8;
 pub const BUTTON_HOVER: u32 = 0xffffff;
 /// The filled part of a goal's bar.

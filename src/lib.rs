@@ -8,6 +8,7 @@ pub mod stats;
 pub mod store;
 pub mod text;
 pub mod trash;
+pub mod typewriter;
 
 // What you see, drawn with GPUI.
 pub mod app;
