@@ -26,6 +26,7 @@ use crate::{
     stats::Stats,
     store::{self, OpenProject, Scene, SceneFile},
     style::*,
+    typewriter::Typewriter,
 };
 
 fn lock(file: &Mutex<SceneFile>) -> MutexGuard<'_, SceneFile> {
@@ -48,6 +49,7 @@ pub struct WritingPage {
     pub(crate) folded: HashSet<String>,
     pub(crate) managing: Managing,
     pub(crate) notice: Option<String>,
+    pub(crate) typewriter: Typewriter,
     scene: OpenScene,
     stats: Stats,
     progress: Entity<Progress>,
@@ -72,7 +74,7 @@ struct OpenScene {
     notes_file: Arc<Mutex<SceneFile>>,
     /// Where the notes should be. If saving put them elsewhere, it made a copy.
     notes_path: PathBuf,
-    _events: [Subscription; 3],
+    _events: [Subscription; 4],
 }
 
 /// Where the open scene was before a change to the project.
@@ -130,7 +132,14 @@ impl OpenScene {
         let events = [
             cx.subscribe(&editor, |page, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
+                    page.follow_cursor();
                     page.changed(cx);
+                }
+            }),
+            cx.observe(&editor, |page, _, cx| {
+                // The paragraph with the cursor in it may have changed.
+                if page.project.typewriter() {
+                    cx.notify();
                 }
             }),
             cx.subscribe(&panel, |page, _, _: &Changed, cx| page.changed(cx)),
@@ -203,6 +212,7 @@ impl WritingPage {
                 folded: HashSet::new(),
                 managing: Managing::default(),
                 notice: None,
+                typewriter: Typewriter::default(),
                 revision: 0,
                 save_failed: false,
                 name_is_old: false,
@@ -369,6 +379,7 @@ impl WritingPage {
                 self.stats = Stats::of(&files.text);
                 self.project.scenes[index].words = self.stats.words;
                 self.scene = OpenScene::new(files, window, cx);
+                self.typewriter = Typewriter::default();
                 self.current = index;
                 self.notice = self.project.remember_scene(index).err();
                 let numbers = numbers(&self.project, self.stats);
@@ -497,6 +508,14 @@ impl WritingPage {
             self.scene.notes_file().moved_to(notes.clone());
             self.scene.notes_path = notes;
         }
+    }
+
+    pub(crate) fn editor(&self) -> &Entity<TextareaState> {
+        &self.scene.editor
+    }
+
+    pub(crate) fn name(&self) -> &Entity<InputState> {
+        &self.scene.name
     }
 
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -805,6 +824,12 @@ impl WritingPage {
 impl Render for WritingPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_name(window, cx);
+        let typewriter = self.project.typewriter();
+        let (left, right) = match (typewriter, self.project.panel_open()) {
+            (true, _) => (24., 24.),
+            (false, true) => (264., 304.),
+            (false, false) => (264., 24.),
+        };
         div()
             .relative()
             .size_full()
@@ -824,40 +849,46 @@ impl Render for WritingPage {
                     .items_center()
                     .justify_center()
                     .text_size(px(14.))
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(if typewriter { FADED } else { TEXT_MUTED }))
                     .child(self.project.title().to_string())
-                    .child(
-                        div()
-                            .id("home")
-                            .test_support()
-                            .absolute()
-                            .left(px(88.))
-                            .top(px(9.))
-                            .p(px(4.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .child(icon("icons/house.svg").size(px(18.)))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-panel")
-                            .test_support()
-                            .absolute()
-                            .right(px(12.))
-                            .top(px(7.))
-                            .p(px(4.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(HOVER)))
-                            .child(icon("icons/panel-right.svg"))
-                            .on_click(
-                                cx.listener(|page, _, window, cx| page.toggle_panel(window, cx)),
-                            ),
-                    ),
+                    .when(!typewriter, |bar| {
+                        bar.child(
+                            div()
+                                .id("home")
+                                .test_support()
+                                .absolute()
+                                .left(px(88.))
+                                .top(px(9.))
+                                .p(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(HOVER)))
+                                .child(icon("icons/house.svg").size(px(18.)))
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
+                        )
+                        .child(
+                            div()
+                                .id("toggle-panel")
+                                .test_support()
+                                .absolute()
+                                .right(px(12.))
+                                .top(px(7.))
+                                .p(px(4.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(HOVER)))
+                                .child(icon("icons/panel-right.svg"))
+                                .on_click(
+                                    cx.listener(|page, _, window, cx| {
+                                        page.toggle_panel(window, cx)
+                                    }),
+                                ),
+                        )
+                    }),
             )
-            .child(
+            .child(if typewriter {
+                self.typewriter_page(window, cx).into_any_element()
+            } else {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -878,14 +909,15 @@ impl Render for WritingPage {
                                 .child(div().flex_1().min_h_0().child(self.scene.panel.clone()))
                                 .child(self.progress.clone()),
                         )
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
             .child(
                 div()
                     .absolute()
                     .bottom(px(24.))
-                    .left(px(264.))
-                    .right(px(if self.project.panel_open() { 304. } else { 24. }))
+                    .left(px(left))
+                    .right(px(right))
                     .flex()
                     .flex_col()
                     .items_center()

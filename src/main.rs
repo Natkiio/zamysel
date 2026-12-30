@@ -1,6 +1,6 @@
 use gpui_kit::*;
 use zamysel::{
-    app::{GoHome, New, Quit, Zamysel, bind_keys},
+    app::{Zamysel, bind_keys, set_menus},
     store::Library,
     style::{Icons, set_theme},
 };
@@ -11,13 +11,7 @@ fn main() {
         set_theme(cx);
 
         bind_keys(cx);
-        cx.set_menus([
-            Menu::new("Zamysel").items([MenuItem::action("Quit Zamysel", Quit)]),
-            Menu::new("File").items([
-                MenuItem::action("New", New),
-                MenuItem::action("Go to Home", GoHome),
-            ]),
-        ]);
+        set_menus(false, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

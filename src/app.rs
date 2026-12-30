@@ -11,13 +11,27 @@ use crate::{
     writing::{HomeRequested, WritingPage},
 };
 
-gpui_kit::actions!(zamysel, [Quit, New, GoHome]);
+gpui_kit::actions!(zamysel, [Quit, New, GoHome, TypewriterMode]);
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-n", New, None),
         KeyBinding::new("cmd-shift-h", GoHome, None),
+        KeyBinding::new("cmd-shift-t", TypewriterMode, None),
+    ]);
+}
+
+/// The menus at the top of the screen, with a tick by typewriter mode if it's on.
+pub fn set_menus(typewriter: bool, cx: &mut App) {
+    cx.set_menus([
+        Menu::new("Zamysel").items([MenuItem::action("Quit Zamysel", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("New", New),
+            MenuItem::action("Go to Home", GoHome),
+        ]),
+        Menu::new("View")
+            .items([MenuItem::action("Typewriter Mode", TypewriterMode).checked(typewriter)]),
     ]);
 }
 
@@ -65,6 +79,7 @@ impl Zamysel {
     fn show_home(&mut self, notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         (self.page, self._events) = Self::home(self.library.clone(), notice, window, cx);
         self.focus.focus(window, cx);
+        set_menus(false, cx);
         cx.notify();
     }
 
@@ -75,6 +90,7 @@ impl Zamysel {
                     cx.subscribe_in(&writing, window, |app, _, _: &HomeRequested, window, cx| {
                         app.go_home(window, cx)
                     });
+                set_menus(writing.read(cx).typewriter_on(), cx);
                 self.page = Page::Writing(writing);
                 cx.notify();
             }
@@ -94,6 +110,16 @@ impl Zamysel {
         match &self.page {
             Page::Home(home) => home.update(cx, |page, cx| page.start_naming(window, cx)),
             Page::Writing(writing) => writing.update(cx, |page, cx| page.add_scene(window, cx)),
+        }
+    }
+
+    fn toggle_typewriter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Writing(writing) = &self.page {
+            let on = writing.update(cx, |page, cx| {
+                page.toggle_typewriter(window, cx);
+                page.typewriter_on()
+            });
+            set_menus(on, cx);
         }
     }
 
@@ -130,7 +156,11 @@ impl Render for Zamysel {
             }))
             .map(|root| match &self.page {
                 Page::Home(home) => root.child(home.clone()),
-                Page::Writing(writing) => root.child(writing.clone()),
+                Page::Writing(writing) => root
+                    .on_action(cx.listener(|app, _: &TypewriterMode, window, cx| {
+                        app.toggle_typewriter(window, cx)
+                    }))
+                    .child(writing.clone()),
             })
     }
 }

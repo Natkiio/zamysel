@@ -88,6 +88,57 @@ impl Writer {
         found
     }
 
+    /// The first and last rows of bright text, in points from the top.
+    fn bright_rows(&mut self) -> (f32, f32) {
+        self.acts(|_, _| {});
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        let scale = picture.height() as f32 / 820.;
+        let mut rows = picture
+            .enumerate_rows()
+            .filter(|(_, row)| {
+                row.clone()
+                    .any(|(_, _, p)| p.0[..3].iter().all(|&c| c > 235))
+            })
+            .map(|(y, _)| y as f32 / scale);
+        let first = rows.next().expect("some bright text");
+        (first, rows.last().unwrap_or(first))
+    }
+
+    /// The bright paragraph is one line, in the middle of the window.
+    fn line_is_in_the_middle(&mut self, when: &str) {
+        let (top, bottom) = self.bright_rows();
+        assert!(
+            bottom - top < 29.,
+            "{when}: one bright line, not {top} to {bottom}"
+        );
+        let middle = (top + bottom) / 2.;
+        assert!(
+            (middle - 410.).abs() < 6.,
+            "{when}: the line is at {middle}"
+        );
+    }
+
+    fn scrolls(&mut self, by: f32) {
+        self.acts(|window, cx| {
+            let position = point(px(600.), px(500.));
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+    }
+
     fn takes_picture(&mut self, name: &str) {
         self.acts(|_, _| {});
         fs::create_dir_all("target/screenshots").unwrap();
@@ -302,6 +353,7 @@ fn main() {
     assert!(read("Chapter 2/Arrival (Zamysel copy 2).md").ends_with("Mine. Quick."));
 
     manages_scenes();
+    writes_in_typewriter_mode();
     println!("write_a_scene: ok");
 }
 
@@ -450,5 +502,89 @@ fn manages_scenes() {
     assert!(
         !book.join("Chapter 2").exists(),
         "a deleted scene stays deleted"
+    );
+}
+
+/// The current line stays in the middle, and only its paragraph is bright.
+fn writes_in_typewriter_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("Zamysel");
+    let scene = library.join("Book/Chapter 1/Scene 1.md");
+    let mut writer = Writer::opens_zamysel(&library);
+    writer.clicks("new-project");
+    writer.types("Book");
+    writer.presses("enter");
+    writer.presses("cmd-shift-t");
+    assert!(writer.sees("typewriter"));
+    assert!(
+        !writer.sees("add-scene") && !writer.sees("idea"),
+        "both panels hide"
+    );
+    writer.types("The first line.");
+    writer.line_is_in_the_middle("at the start");
+
+    // A scene much taller than the window.
+    let long = "She counted the clocks again, and got twelve. ".repeat(6);
+    for _ in 0..12 {
+        writer.presses("enter");
+        writer.types(&long);
+    }
+    writer.presses("enter");
+    writer.types("The last line.");
+    writer.line_is_in_the_middle("at the end");
+    writer.presses("cmd-up");
+    writer.line_is_in_the_middle("back at the start");
+    writer.presses("down");
+    let (top, bottom) = writer.bright_rows();
+    assert!(
+        top > 395. && bottom - top > 60.,
+        "a whole paragraph is bright: {top} to {bottom}"
+    );
+    writer.presses("cmd-down");
+    writer.line_is_in_the_middle("back at the end");
+
+    // Scrolling by hand works, and stops at the ends. Writing comes back.
+    writer.scrolls(200.);
+    let (top, _) = writer.bright_rows();
+    assert!((top - 602.).abs() < 12., "scrolled down to {top}");
+    writer.scrolls(-9000.);
+    writer.line_is_in_the_middle("scrolled to the end");
+    writer.scrolls(150.);
+    writer.types("!");
+    writer.line_is_in_the_middle("writing after scrolling");
+
+    // Clicking doesn't move the text.
+    writer.acts(|window, cx| {
+        let middle = window.find("typewriter").bounds().size.center();
+        window.click_at("typewriter", middle - point(px(0.), px(120.)), cx);
+    });
+    let (top, bottom) = writer.bright_rows();
+    assert!(
+        top < 330. && bottom < 400.,
+        "the paragraph clicked is bright: {top} to {bottom}"
+    );
+    writer.presses("cmd-down");
+    writer.takes_picture("11-typewriter");
+    writer.waits(2);
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap()
+            .ends_with("The last line.!")
+    );
+
+    // It's remembered, and the same keys turn it off.
+    writer.presses("cmd-shift-h");
+    let mut writer = Writer::opens_zamysel(&library);
+    writer.clicks("carry-on");
+    writer.line_is_in_the_middle("opened again");
+    writer.presses("cmd-shift-t");
+    assert!(writer.sees("add-scene") && writer.sees("idea"));
+    writer.types(" More.");
+    writer.takes_picture("12-typewriter-off");
+    writer.waits(2);
+    assert!(
+        fs::read_to_string(&scene)
+            .unwrap()
+            .ends_with("The last line.! More.")
     );
 }

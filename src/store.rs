@@ -138,6 +138,7 @@ struct Settings {
     order: Vec<String>,
     /// The writer closed the panel on the right.
     panel_closed: bool,
+    typewriter: bool,
     /// Anything a newer Zamysel wrote is kept as it was.
     #[serde(flatten)]
     other: toml::Table,
@@ -240,6 +241,15 @@ impl OpenProject {
 
     pub fn set_panel_open(&mut self, open: bool) -> Result<()> {
         self.settings.panel_closed = !open;
+        self.write_settings()
+    }
+
+    pub fn typewriter(&self) -> bool {
+        self.settings.typewriter
+    }
+
+    pub fn set_typewriter(&mut self, on: bool) -> Result<()> {
+        self.settings.typewriter = on;
         self.write_settings()
     }
 
