@@ -205,9 +205,8 @@ impl OpenProject {
         project.settings.last_opened = now();
         if project.scenes.is_empty() {
             project.add_scene("Chapter 1")?;
-        } else {
-            project.write_settings()?;
         }
+        project.remember_scene(project.last_scene())?;
         Ok(project)
     }
 
@@ -279,6 +278,11 @@ impl OpenProject {
     pub fn last_scene(&self) -> usize {
         let last = self.settings.last_scene.as_deref();
         self.position(last.unwrap_or_default()).unwrap_or(0)
+    }
+
+    /// The scene last remembered, wherever it is now. `None` if it's gone.
+    pub fn remembered(&self) -> Option<usize> {
+        self.position(self.settings.last_scene.as_deref()?)
     }
 
     pub fn remember_scene(&mut self, index: usize) -> Result<()> {
@@ -376,40 +380,227 @@ impl OpenProject {
         if name == scene.name() {
             return Ok(());
         }
-        let file = format!("{name}.md");
-        let path = match scene.chapter() {
-            "" => file,
-            chapter => format!("{chapter}/{file}"),
-        };
-        let renamed = Scene { path, words: 0 };
-        let (from, to) = (self.full_path(scene), self.full_path(&renamed));
-        if is_taken(&from, &to) {
-            return Err(format!("This chapter already has a scene called “{name}”."));
-        }
+        let path = in_chapter(scene.chapter(), &format!("{name}.md"));
+        self.relocate(index, path)?;
+        self.write_settings()
+    }
 
-        let (notes_from, notes_to) = (self.notes_path(scene), self.notes_path(&renamed));
-        if is_taken(&notes_from, &notes_to) {
-            // Notes left by a scene that's gone. Keep them, out of the way.
-            fs::rename(&notes_to, free_copy_path(&notes_to))
-                .map_err(|e| problem("rename the scene", e))?;
+    /// Moves a scene's file, and its notes, to another path in the project.
+    fn relocate(&mut self, index: usize, path: String) -> Result<()> {
+        let scene = &self.scenes[index];
+        let words = scene.words;
+        let moved = Scene { path, words };
+        let (from, to) = (self.full_path(scene), self.full_path(&moved));
+        if is_taken(&from, &to) {
+            return Err(format!(
+                "That chapter already has a scene called “{}”.",
+                moved.name()
+            ));
         }
+        make_folder_for(&to)?;
+
+        let (notes_from, notes_to) = (self.notes_path(scene), self.notes_path(&moved));
         let has_notes = notes_from.exists();
-        if has_notes {
-            fs::rename(&notes_from, &notes_to).map_err(|e| problem("rename the notes", e))?;
-        }
+        move_notes(&notes_from, &notes_to)?;
         if let Err(e) = fs::rename(&from, &to) {
             if has_notes {
                 // Put the notes back beside the scene they belong to.
                 let _ = fs::rename(&notes_to, &notes_from);
             }
-            return Err(problem("rename the scene", e));
+            return Err(problem("move the scene", e));
         }
-        let path = renamed.path;
         if self.settings.last_scene.as_deref() == Some(&self.scenes[index].path) {
-            self.settings.last_scene = Some(path.clone());
+            self.settings.last_scene = Some(moved.path.clone());
         }
-        self.scenes[index].path = path;
+        self.scenes[index] = moved;
+        Ok(())
+    }
+
+    /// Moves a scene into `chapter`, in front of the scene now at `before`, or
+    /// last if `before` is past the end. Returns the scene's new position.
+    pub fn move_scene(&mut self, index: usize, chapter: &str, before: usize) -> Result<usize> {
+        let old_chapter = self.scenes[index].chapter().to_string();
+        if old_chapter != chapter {
+            let file = format!("{}.md", self.scenes[index].name());
+            self.relocate(index, in_chapter(chapter, &file))?;
+        }
+        let scene = self.scenes.remove(index);
+        let to = if before > index { before - 1 } else { before };
+        let to = to.min(self.scenes.len());
+        self.scenes.insert(to, scene);
+        self.remove_if_empty(&old_chapter);
+        self.write_settings()?;
+        Ok(to)
+    }
+
+    /// Renames a chapter's folder, and returns the chapter's new path.
+    pub fn rename_chapter(&mut self, chapter: &str, name: &str) -> Result<String> {
+        let name = file_name(name)?;
+        let new = match chapter.rsplit_once('/') {
+            Some((parent, _)) => format!("{parent}/{name}"),
+            None => name.to_string(),
+        };
+        if new == chapter {
+            return Ok(new);
+        }
+        if new.eq_ignore_ascii_case(NOTES_FOLDER) {
+            return Err(format!(
+                "Zamysel keeps your notes in “{NOTES_FOLDER}”. Try another name."
+            ));
+        }
+        let (from, to) = (self.folder.join(chapter), self.folder.join(&new));
+        if is_taken(&from, &to) {
+            return Err(format!("You already have a chapter called “{name}”."));
+        }
+        let notes = self.folder.join(NOTES_FOLDER);
+        let (notes_from, notes_to) = (notes.join(chapter), notes.join(&new));
+        let has_notes = notes_from.exists();
+        move_notes(&notes_from, &notes_to)?;
+        if let Err(e) = fs::rename(&from, &to) {
+            if has_notes {
+                let _ = fs::rename(&notes_to, &notes_from);
+            }
+            return Err(problem("rename the chapter", e));
+        }
+        // Chapters inside this one move with it.
+        let inside = format!("{chapter}/");
+        let paths = self.scenes.iter_mut().map(|scene| &mut scene.path);
+        for path in paths.chain(&mut self.settings.last_scene) {
+            if let Some(rest) = path.strip_prefix(&inside) {
+                *path = format!("{new}/{rest}");
+            }
+        }
+        self.write_settings()?;
+        Ok(new)
+    }
+
+    /// Puts a scene and its notes in the Trash, using `trash`.
+    pub fn delete_scene(
+        &mut self,
+        index: usize,
+        trash: impl Fn(&Path) -> Result<()>,
+    ) -> Result<Deleted> {
+        let name = self.scenes[index].name().to_string();
+        self.delete(name, &[index], trash)
+    }
+
+    /// Puts a chapter's scenes and their notes in the Trash, using `trash`.
+    pub fn delete_chapter(
+        &mut self,
+        chapter: &str,
+        trash: impl Fn(&Path) -> Result<()>,
+    ) -> Result<Deleted> {
+        let scenes: Vec<usize> = (0..self.scenes.len())
+            .filter(|&i| self.scenes[i].chapter() == chapter)
+            .collect();
+        let name = last_part(Path::new(chapter));
+        self.delete(name, &scenes, trash)
+    }
+
+    /// A copy goes in the Trash first. The files are only removed once it's
+    /// there, so at every moment the words are in at least one place.
+    fn delete(
+        &mut self,
+        name: String,
+        indexes: &[usize],
+        trash: impl Fn(&Path) -> Result<()>,
+    ) -> Result<Deleted> {
+        if indexes.len() == self.scenes.len() {
+            return Err("A project needs at least one scene, so this one has to stay.".into());
+        }
+        let failed = |e: &dyn std::fmt::Display| problem(&format!("move “{name}” to the Trash"), e);
+        let mut scenes = Vec::new();
+        for &index in indexes {
+            let scene = &self.scenes[index];
+            let text = fs::read(self.full_path(scene)).map_err(|e| failed(&e))?;
+            let notes = match fs::read(self.notes_path(scene)) {
+                Ok(notes) => Some(notes),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(failed(&e)),
+            };
+            scenes.push(DeletedScene {
+                index,
+                scene: scene.clone(),
+                text,
+                notes,
+            });
+        }
+
+        // One folder in the Trash, laid out like the project.
+        let temporary = std::env::temp_dir().join(format!(
+            "zamysel-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let bundle = temporary.join(&name);
+        let copied = (|| {
+            for deleted in &scenes {
+                write_new(&bundle.join(&deleted.scene.path), &deleted.text)?;
+                if let Some(notes) = &deleted.notes {
+                    let path = bundle.join(NOTES_FOLDER).join(&deleted.scene.path);
+                    write_new(&path, notes)?;
+                }
+            }
+            trash(&bundle)
+        })();
+        let _ = fs::remove_dir_all(&temporary);
+        copied.map_err(|e| failed(&e))?;
+
+        let mut removed = Ok(());
+        for deleted in &scenes {
+            let scene = &deleted.scene;
+            let result =
+                remove_unchanged(&self.full_path(scene), &deleted.text).and_then(
+                    |()| match &deleted.notes {
+                        Some(notes) => remove_unchanged(&self.notes_path(scene), notes),
+                        None => Ok(()),
+                    },
+                );
+            removed = removed.and(result);
+            self.remove_if_empty(scene.chapter());
+        }
+        self.scenes
+            .retain(|scene| self.folder.join(&scene.path).exists());
+        removed.map_err(|e| failed(&e))?;
+        self.write_settings()?;
+        Ok(Deleted { name, scenes })
+    }
+
+    /// Puts deleted scenes back where they were. The copy in the Trash stays.
+    /// If it fails part way, `deleted` still holds what isn't back yet.
+    pub fn restore(&mut self, deleted: &mut Deleted) -> Result<()> {
+        while let Some(next) = deleted.scenes.first() {
+            let mut scene = next.scene.clone();
+            if self.full_path(&scene).exists() {
+                // Something new has that name. Keep both.
+                let copy = last_part(&free_copy_path(&self.full_path(&scene)));
+                scene.path = in_chapter(scene.chapter(), &copy);
+            }
+            if let Some(notes) = &next.notes {
+                let mut path = self.notes_path(&scene);
+                if path.exists() {
+                    path = free_copy_path(&path);
+                }
+                write_new(&path, notes)?;
+            }
+            write_new(&self.full_path(&scene), &next.text)?;
+            let at = next.index.min(self.scenes.len());
+            self.scenes.insert(at, scene);
+            deleted.scenes.remove(0);
+        }
         self.write_settings()
+    }
+
+    /// Clears away a chapter's folders once nothing is left in them.
+    fn remove_if_empty(&self, chapter: &str) {
+        if !chapter.is_empty() {
+            // `remove_dir` refuses a folder that still has something in it.
+            let _ = fs::remove_dir(self.folder.join(chapter));
+            let _ = fs::remove_dir(self.folder.join(NOTES_FOLDER).join(chapter));
+        }
     }
 
     pub fn write_settings(&mut self) -> Result<()> {
@@ -420,6 +611,20 @@ impl OpenProject {
         self.unsaved_goals = false;
         Ok(())
     }
+}
+
+/// Scenes that were just deleted, kept so that Undo can put them back.
+pub struct Deleted {
+    /// The scene or chapter that was deleted.
+    pub name: String,
+    scenes: Vec<DeletedScene>,
+}
+
+struct DeletedScene {
+    index: usize,
+    scene: Scene,
+    text: Vec<u8>,
+    notes: Option<Vec<u8>>,
 }
 
 /// The scene being written, and what we last saw in its file.
@@ -507,6 +712,52 @@ pub fn copy_notes(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+fn in_chapter(chapter: &str, file: &str) -> String {
+    match chapter {
+        "" => file.to_string(),
+        chapter => format!("{chapter}/{file}"),
+    }
+}
+
+fn make_folder_for(path: &Path) -> Result<()> {
+    let folder = path.parent().unwrap_or(path);
+    fs::create_dir_all(folder).map_err(|e| problem("make the folder", e))
+}
+
+/// Moves a notes file or folder, if there is one. Notes left at the new place
+/// by something that's gone are kept, out of the way.
+fn move_notes(from: &Path, to: &Path) -> Result<()> {
+    if is_taken(from, to) {
+        fs::rename(to, free_copy_path(to)).map_err(|e| problem("move the old notes", e))?;
+    }
+    if from.exists() {
+        make_folder_for(to)?;
+        fs::rename(from, to).map_err(|e| problem("move the notes", e))?;
+    }
+    Ok(())
+}
+
+/// Writes a file that must not exist yet.
+fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
+    make_folder_for(path)?;
+    fs::File::create_new(path)
+        .and_then(|mut file| {
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .map_err(|e| problem("write the file", e))
+}
+
+/// Removes a file, unless another app has changed it since it was read.
+fn remove_unchanged(path: &Path, contents: &[u8]) -> Result<()> {
+    match fs::read(path) {
+        Ok(now) if now == contents => fs::remove_file(path).map_err(|e| e.to_string()),
+        Ok(_) => Err("another app just changed it".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Whether renaming `from` to `to` would land on another file.
 fn is_taken(from: &Path, to: &Path) -> bool {
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
@@ -533,13 +784,16 @@ fn write_safely(path: &Path, text: &str) -> io::Result<()> {
 
 fn free_copy_path(path: &Path) -> PathBuf {
     let name = last_part(path);
-    let name = name.strip_suffix(".md").unwrap_or(&name);
+    let (name, ending) = match name.strip_suffix(".md") {
+        Some(name) => (name, ".md"),
+        None => (name.as_str(), ""),
+    };
     // A copy of a copy is `copy 2`, not `copy) (copy`.
     let name = name.split(" (Zamysel copy").next().unwrap_or(name);
     (1..)
         .map(|n| match n {
-            1 => path.with_file_name(format!("{name} (Zamysel copy).md")),
-            n => path.with_file_name(format!("{name} (Zamysel copy {n}).md")),
+            1 => path.with_file_name(format!("{name} (Zamysel copy){ending}")),
+            n => path.with_file_name(format!("{name} (Zamysel copy {n}){ending}")),
         })
         .find(|path| !path.exists())
         .expect("there is always a free number")
@@ -656,6 +910,150 @@ mod tests {
         project.save_goals().unwrap();
         assert_eq!(OpenProject::open(&folder).unwrap().goals(), goals);
         assert_eq!(library.recent()[0].goal, Some(10_000));
+    }
+
+    /// Two chapters: One has A and B, Two has C. A and C have notes.
+    fn small_book() -> (tempfile::TempDir, PathBuf, OpenProject) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Book");
+        for (path, text) in [
+            ("One/A.md", "a a"),
+            ("One/B.md", "b"),
+            ("Two/C.md", "c"),
+            ("Scene notes/One/A.md", "notes a"),
+            ("Scene notes/Two/C.md", "notes c"),
+        ] {
+            write_new(&folder.join(path), text.as_bytes()).unwrap();
+        }
+        let project = OpenProject::open(&folder).unwrap();
+        (dir, folder, project)
+    }
+
+    /// Stands in for the Trash.
+    fn trash_in(dir: &tempfile::TempDir) -> impl Fn(&Path) -> Result<()> {
+        let trash = dir.path().join("Trash");
+        fs::create_dir_all(&trash).unwrap();
+        move |path| {
+            fs::rename(path, trash.join(path.file_name().unwrap())).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn scenes_can_be_reordered_and_moved_between_chapters() {
+        let (_dir, folder, mut project) = small_book();
+        let read = |path: &str| fs::read_to_string(folder.join(path));
+        assert_eq!(project.move_scene(0, "One", 2), Ok(1));
+        assert_eq!(names(&project), ["One/B.md", "One/A.md", "Two/C.md"]);
+        assert_eq!(project.move_scene(1, "Two", 2), Ok(1));
+        let order = ["One/B.md", "Two/A.md", "Two/C.md"];
+        assert_eq!(names(&project), order);
+        assert_eq!(names(&OpenProject::open(&folder).unwrap()), order);
+        assert_eq!(project.scenes[1].words, 2);
+        assert_eq!(read("Two/A.md").unwrap(), "a a");
+        assert_eq!(read("Scene notes/Two/A.md").unwrap(), "notes a");
+        assert!(read("One/A.md").is_err());
+
+        // A chapter goes when its last scene leaves.
+        assert_eq!(project.move_scene(0, "Two", 99), Ok(2));
+        assert!(!folder.join("One").exists());
+    }
+
+    #[test]
+    fn moving_never_replaces_a_scene() {
+        let (_dir, folder, mut project) = small_book();
+        fs::write(folder.join("Two/A.md"), "another a").unwrap();
+        assert!(project.move_scene(0, "Two", 3).is_err());
+        assert_eq!(names(&project)[0], "One/A.md");
+        assert_eq!(fs::read_to_string(folder.join("One/A.md")).unwrap(), "a a");
+        assert_eq!(
+            fs::read_to_string(folder.join("Two/A.md")).unwrap(),
+            "another a"
+        );
+        assert!(folder.join("Scene notes/One/A.md").exists());
+    }
+
+    #[test]
+    fn chapters_can_be_renamed() {
+        let (_dir, folder, mut project) = small_book();
+        project.remember_scene(1).unwrap();
+        assert!(project.rename_chapter("One", "two").is_err());
+        assert!(project.rename_chapter("One", "scene notes").is_err());
+        assert_eq!(project.rename_chapter("One", "Winter"), Ok("Winter".into()));
+        assert_eq!(names(&project), ["Winter/A.md", "Winter/B.md", "Two/C.md"]);
+        assert_eq!(project.last_scene(), 1);
+        assert!(folder.join("Scene notes/Winter/A.md").exists());
+        assert_eq!(
+            project.rename_chapter("Winter", "winter"),
+            Ok("winter".into())
+        );
+        let again = OpenProject::open(&folder).unwrap();
+        assert_eq!(names(&again), ["winter/A.md", "winter/B.md", "Two/C.md"]);
+    }
+
+    #[test]
+    fn a_deleted_scene_is_in_the_trash_and_can_come_back() {
+        let (dir, folder, mut project) = small_book();
+        let mut deleted = project.delete_scene(0, trash_in(&dir)).unwrap();
+        assert_eq!(names(&project), ["One/B.md", "Two/C.md"]);
+        assert!(!folder.join("One/A.md").exists());
+        assert!(!folder.join("Scene notes/One/A.md").exists());
+        let in_trash = |path: &str| fs::read_to_string(dir.path().join("Trash").join(path));
+        assert_eq!(in_trash("A/One/A.md").unwrap(), "a a");
+        assert_eq!(in_trash("A/Scene notes/One/A.md").unwrap(), "notes a");
+
+        project.restore(&mut deleted).unwrap();
+        assert_eq!(names(&project), ["One/A.md", "One/B.md", "Two/C.md"]);
+        let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        assert_eq!(read("One/A.md"), "a a");
+        assert_eq!(read("Scene notes/One/A.md"), "notes a");
+    }
+
+    #[test]
+    fn a_deleted_chapter_can_come_back() {
+        let (dir, folder, mut project) = small_book();
+        let mut deleted = project.delete_chapter("One", trash_in(&dir)).unwrap();
+        assert_eq!(names(&project), ["Two/C.md"]);
+        assert!(!folder.join("One").exists());
+        // A new scene has taken the old name by the time Undo is pressed.
+        write_new(&folder.join("One/A.md"), b"new a").unwrap();
+        project.restore(&mut deleted).unwrap();
+        let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        assert_eq!(read("One/A.md"), "new a");
+        assert_eq!(read("One/A (Zamysel copy).md"), "a a");
+        assert_eq!(read("One/B.md"), "b");
+    }
+
+    #[test]
+    fn nothing_is_removed_unless_the_trash_has_it() {
+        let (dir, folder, mut project) = small_book();
+        let full = |_: &Path| Err("no room".to_string());
+        assert!(project.delete_chapter("One", full).is_err());
+        assert_eq!(names(&project).len(), 3);
+        assert_eq!(fs::read_to_string(folder.join("One/A.md")).unwrap(), "a a");
+        assert!(folder.join("Scene notes/One/A.md").exists());
+
+        // Another app changes the scene while it's on its way to the Trash.
+        let trash = trash_in(&dir);
+        let changed = |path: &Path| {
+            fs::write(folder.join("One/B.md"), "newer").unwrap();
+            trash(path)
+        };
+        assert!(project.delete_scene(1, changed).is_err());
+        assert_eq!(
+            fs::read_to_string(folder.join("One/B.md")).unwrap(),
+            "newer"
+        );
+        assert_eq!(names(&project).len(), 3);
+    }
+
+    #[test]
+    fn the_last_scene_stays() {
+        let (_dir, library) = library();
+        let folder = library.create("Book").unwrap();
+        let mut project = OpenProject::open(&folder).unwrap();
+        assert!(project.delete_scene(0, |_| Ok(())).is_err());
+        assert!(project.delete_chapter("Chapter 1", |_| Ok(())).is_err());
+        assert!(folder.join("Chapter 1/Scene 1.md").exists());
     }
 
     #[test]

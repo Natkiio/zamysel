@@ -7,10 +7,12 @@ pub mod project;
 pub mod stats;
 pub mod store;
 pub mod text;
+pub mod trash;
 
 // What you see, drawn with GPUI.
 pub mod app;
 pub mod home;
+pub mod manage;
 pub mod panel;
 pub mod progress;
 pub mod style;

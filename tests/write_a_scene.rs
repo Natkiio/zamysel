@@ -53,6 +53,21 @@ impl Writer {
         self.acts(|window, cx| window.click(id, cx));
     }
 
+    fn right_clicks(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.acts(|window, cx| window.right_click(id, cx));
+    }
+
+    /// Picks up `from` and stops over `to`: 0 is its top edge, 1 its bottom.
+    fn drags(&mut self, from: impl Into<ElementId>, to: impl Into<ElementId>, down: f32) {
+        let (from, to) = (from.into(), to.into());
+        self.acts(|window, cx| {
+            let (from, to) = (window.find(from).bounds(), window.find(to).bounds());
+            let to = point(to.center().x, to.top() + to.size.height * down);
+            window.drag(from.center(), to, cx);
+        });
+    }
+
     fn types(&mut self, text: &str) {
         self.acts(|window, cx| window.input(text, cx));
     }
@@ -286,5 +301,154 @@ fn main() {
     assert_eq!(read("Chapter 2/Arrival (Zamysel copy).md"), "Again.");
     assert!(read("Chapter 2/Arrival (Zamysel copy 2).md").ends_with("Mine. Quick."));
 
+    manages_scenes();
     println!("write_a_scene: ok");
+}
+
+/// Renames, reorders, deletes and brings back scenes and chapters.
+fn manages_scenes() {
+    let dir = tempfile::tempdir().unwrap();
+    let trash = dir.path().join("Trash");
+    fs::create_dir(&trash).unwrap();
+    // SAFETY: nothing else is running that reads the environment.
+    unsafe { std::env::set_var("ZAMYSEL_TRASH", &trash) };
+    let library = dir.path().join("Zamysel");
+    let book = library.join("Book");
+    let read = |file: &str| fs::read_to_string(book.join(file)).unwrap();
+    let mut writer = Writer::opens_zamysel(&library);
+    writer.clicks("new-project");
+    writer.types("Book");
+    writer.presses("enter");
+    writer.types("First.");
+    writer.clicks("idea");
+    writer.types("An idea.");
+    writer.presses("cmd-n");
+    writer.types("Second.");
+    writer.clicks("add-chapter");
+    writer.types("Third.");
+    let order = || -> Vec<String> {
+        let settings: toml::Table = read("zamysel.toml").parse().unwrap();
+        let order = settings["order"].as_array().unwrap();
+        order
+            .iter()
+            .map(|path| path.as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(
+        order(),
+        [
+            "Chapter 1/Scene 1.md",
+            "Chapter 1/Scene 2.md",
+            "Chapter 2/Scene 1.md"
+        ]
+    );
+
+    // Rename a scene that isn't open. Escape leaves it alone.
+    writer.right_clicks(("scene", 0usize));
+    writer.takes_picture("7-menu");
+    writer.presses("escape");
+    assert!(!writer.sees("rename"));
+    writer.right_clicks(("scene", 0usize));
+    writer.clicks("rename");
+    writer.types("No");
+    writer.presses("escape");
+    writer.right_clicks(("scene", 0usize));
+    writer.clicks("rename");
+    writer.takes_picture("8-rename");
+    writer.types("Arrival");
+    writer.presses("enter");
+    assert_eq!(read("Chapter 1/Arrival.md"), "First.");
+    assert!(read("Scene notes/Chapter 1/Arrival.md").contains("An idea."));
+
+    // Rename the open scene, then its chapter. Typing goes on being saved.
+    writer.types(" More.");
+    writer.right_clicks(("scene", 2usize));
+    writer.clicks("rename");
+    writer.types("The Letter");
+    writer.presses("enter");
+    writer.types(" And more.");
+    writer.right_clicks("chapter Chapter 2");
+    writer.clicks("rename");
+    writer.types("Winter");
+    writer.presses("enter");
+    writer.types(" Still.");
+    writer.waits(2);
+    assert_eq!(
+        read("Winter/The Letter.md"),
+        "Third. More. And more. Still."
+    );
+    assert!(!book.join("Chapter 2").exists());
+
+    // Drag the open scene to the top half of the first scene.
+    writer.drags(("scene", 2usize), ("scene", 0usize), 0.2);
+    assert_eq!(
+        order(),
+        [
+            "Chapter 1/The Letter.md",
+            "Chapter 1/Arrival.md",
+            "Chapter 1/Scene 2.md"
+        ]
+    );
+    writer.types(" Moved.");
+    writer.waits(2);
+    assert!(read("Chapter 1/The Letter.md").ends_with("Still. Moved."));
+    assert_eq!(
+        read("Chapter 1/Arrival.md"),
+        "First.",
+        "only the open scene changed"
+    );
+    // And below the last one.
+    writer.drags(("scene", 1usize), ("scene", 2usize), 0.8);
+    assert_eq!(
+        order(),
+        [
+            "Chapter 1/The Letter.md",
+            "Chapter 1/Scene 2.md",
+            "Chapter 1/Arrival.md"
+        ]
+    );
+
+    // Delete the open scene straight after typing, then undo.
+    writer.types(" Last.");
+    writer.right_clicks(("scene", 0usize));
+    writer.clicks("delete");
+    writer.takes_picture("9-deleted");
+    assert_eq!(order(), ["Chapter 1/Scene 2.md", "Chapter 1/Arrival.md"]);
+    let in_trash = trash.join("The Letter/Chapter 1/The Letter.md");
+    assert!(
+        fs::read_to_string(in_trash)
+            .unwrap()
+            .ends_with("Moved. Last.")
+    );
+    writer.types(" Here.");
+    writer.clicks("undo");
+    assert_eq!(read("Chapter 1/Scene 2.md"), "Second. Here.");
+    assert_eq!(order()[0], "Chapter 1/The Letter.md");
+    writer.types(" Back.");
+    writer.waits(2);
+    assert!(read("Chapter 1/The Letter.md").ends_with("Moved. Last. Back."));
+
+    // The message goes by itself, and the last chapter can't be deleted.
+    writer.right_clicks(("scene", 2usize));
+    writer.clicks("delete");
+    assert!(writer.sees("undo"));
+    writer.waits(11);
+    assert!(!writer.sees("undo"));
+    writer.right_clicks("chapter Chapter 1");
+    writer.clicks("delete");
+    assert_eq!(order().len(), 2);
+
+    // Delete a whole chapter while writing in it.
+    writer.clicks("add-chapter");
+    writer.types("Other.");
+    writer.right_clicks("chapter Chapter 2");
+    writer.clicks("delete");
+    assert!(!book.join("Chapter 2").exists());
+    writer.types(" Safe.");
+    writer.waits(2);
+    assert!(read("Chapter 1/Scene 2.md").ends_with("Here. Safe."));
+    assert!(
+        !book.join("Chapter 2").exists(),
+        "a deleted scene stays deleted"
+    );
 }
