@@ -19,6 +19,8 @@ use crate::{
 };
 
 const SETTINGS_FILE: &str = "zamysel.toml";
+/// Holds one file of notes for each scene, in the same chapter folders.
+const NOTES_FOLDER: &str = "Scene notes";
 
 /// Errors are plain sentences, ready to show to the writer.
 pub type Result<T> = std::result::Result<T, String>;
@@ -129,6 +131,8 @@ struct Settings {
     last_scene: Option<String>,
     /// Every scene, in reading order.
     order: Vec<String>,
+    /// The writer closed the panel on the right.
+    panel_closed: bool,
     /// Anything a newer Zamysel wrote is kept as it was.
     #[serde(flatten)]
     other: toml::Table,
@@ -216,6 +220,20 @@ impl OpenProject {
 
     pub fn full_path(&self, scene: &Scene) -> PathBuf {
         self.folder.join(&scene.path)
+    }
+
+    /// Where a scene's idea and notes are kept. The file may not exist yet.
+    pub fn notes_path(&self, scene: &Scene) -> PathBuf {
+        self.folder.join(NOTES_FOLDER).join(&scene.path)
+    }
+
+    pub fn panel_open(&self) -> bool {
+        !self.settings.panel_closed
+    }
+
+    pub fn set_panel_open(&mut self, open: bool) -> Result<()> {
+        self.settings.panel_closed = !open;
+        self.write_settings()
     }
 
     /// The scene the writer was last in, or the first one.
@@ -324,20 +342,30 @@ impl OpenProject {
             "" => file,
             chapter => format!("{chapter}/{file}"),
         };
-        let (from, to) = (self.full_path(scene), self.folder.join(&path));
-        // Macs treat `kitchen` and `Kitchen` as one file, so when only the
-        // capitals change, look for a file with exactly the new name.
-        let taken = if path.to_lowercase() == scene.path.to_lowercase() {
-            let mut files = Vec::new();
-            find_scenes(&self.folder, "", &mut files);
-            files.contains(&path)
-        } else {
-            to.exists()
-        };
-        if taken {
+        let renamed = Scene { path, words: 0 };
+        let (from, to) = (self.full_path(scene), self.full_path(&renamed));
+        if is_taken(&from, &to) {
             return Err(format!("This chapter already has a scene called “{name}”."));
         }
-        fs::rename(&from, &to).map_err(|e| problem("rename the scene", e))?;
+
+        let (notes_from, notes_to) = (self.notes_path(scene), self.notes_path(&renamed));
+        if is_taken(&notes_from, &notes_to) {
+            // Notes left by a scene that's gone. Keep them, out of the way.
+            fs::rename(&notes_to, free_copy_path(&notes_to))
+                .map_err(|e| problem("rename the scene", e))?;
+        }
+        let has_notes = notes_from.exists();
+        if has_notes {
+            fs::rename(&notes_from, &notes_to).map_err(|e| problem("rename the notes", e))?;
+        }
+        if let Err(e) = fs::rename(&from, &to) {
+            if has_notes {
+                // Put the notes back beside the scene they belong to.
+                let _ = fs::rename(&notes_to, &notes_from);
+            }
+            return Err(problem("rename the scene", e));
+        }
+        let path = renamed.path;
         if self.settings.last_scene.as_deref() == Some(&self.scenes[index].path) {
             self.settings.last_scene = Some(path.clone());
         }
@@ -370,6 +398,23 @@ impl SceneFile {
             revision: 0,
         };
         Ok((file, text))
+    }
+
+    /// Opens a file that may not exist yet. It's only made when there is
+    /// something to save. A file that can't be read is left alone, and ours goes
+    /// beside it.
+    pub fn open_or_new(path: PathBuf) -> (Self, String) {
+        let (path, text) = match fs::read_to_string(&path) {
+            Ok(text) => (path, text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (path, String::new()),
+            Err(_) => (free_copy_path(&path), String::new()),
+        };
+        let file = Self {
+            path,
+            on_disk: text.clone(),
+            revision: 0,
+        };
+        (file, text)
     }
 
     pub fn path(&self) -> &Path {
@@ -413,6 +458,28 @@ impl SceneFile {
     }
 }
 
+/// Gives a copied scene a copy of the notes too, unless it already has some.
+pub fn copy_notes(from: &Path, to: &Path) -> Result<()> {
+    if from.exists() && !to.exists() {
+        fs::copy(from, to).map_err(|e| problem("copy the notes", e))?;
+    }
+    Ok(())
+}
+
+/// Whether renaming `from` to `to` would land on another file.
+fn is_taken(from: &Path, to: &Path) -> bool {
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    if lower(from) != lower(to) {
+        return to.exists();
+    }
+    // Macs treat `kitchen` and `Kitchen` as one file, so when only the capitals
+    // change, look for a file with exactly the new name.
+    let entries = to.parent().and_then(|folder| fs::read_dir(folder).ok());
+    entries.is_some_and(|mut entries| {
+        entries.any(|entry| entry.is_ok_and(|entry| Some(&*entry.file_name()) == to.file_name()))
+    })
+}
+
 /// Writes to a temporary file, then swaps it in. A crash halfway leaves the old
 /// file whole.
 fn write_safely(path: &Path, text: &str) -> io::Result<()> {
@@ -443,7 +510,7 @@ fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
     };
     for entry in entries.flatten() {
         let (path, name) = (entry.path(), last_part(&entry.path()));
-        if is_hidden(&path) {
+        if is_hidden(&path) || (inside.is_empty() && name == NOTES_FOLDER) {
             continue;
         }
         let name = match inside {
@@ -668,6 +735,45 @@ mod tests {
         project.rename_scene(1, "scene TWO").unwrap();
         project.rename_scene(1, "Scene Two").unwrap();
         assert_eq!(project.scenes[1].name(), "Scene Two");
+    }
+
+    #[test]
+    fn notes_follow_their_scene_and_are_not_scenes() {
+        let (_dir, library) = library();
+        let folder = library.create("Book").unwrap();
+        let mut project = OpenProject::open(&folder).unwrap();
+        let path = project.notes_path(&project.scenes[0]);
+        let (mut file, text) = SceneFile::open_or_new(path.clone());
+        assert_eq!(text, "");
+        file.save("", 1).unwrap();
+        assert!(!folder.join(NOTES_FOLDER).exists(), "nothing to save yet");
+        file.save("an idea", 2).unwrap();
+
+        // Old notes already sitting at the new name are kept, not replaced.
+        let new = folder.join("Scene notes/Chapter 1/Arrival.md");
+        fs::write(&new, "old notes").unwrap();
+        project.rename_scene(0, "Arrival").unwrap();
+        assert_eq!(fs::read_to_string(&new).unwrap(), "an idea");
+        let kept = new.with_file_name("Arrival (Zamysel copy).md");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "old notes");
+        assert!(!path.exists());
+
+        project.rename_scene(0, "ARRIVAL").unwrap();
+        assert_eq!(project.scenes[0].name(), "ARRIVAL");
+        assert_eq!(
+            names(&OpenProject::open(&folder).unwrap()),
+            ["Chapter 1/ARRIVAL.md"]
+        );
+    }
+
+    #[test]
+    fn unreadable_notes_are_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        let (mut file, _) = SceneFile::open_or_new(path.clone());
+        file.save("mine", 1).unwrap();
+        assert_eq!(fs::read(path).unwrap(), [0xff, 0xfe, 0x00]);
     }
 
     #[test]

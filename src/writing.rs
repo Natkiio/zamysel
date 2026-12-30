@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -17,11 +17,17 @@ use gpui_kit::{
 };
 
 use crate::{
+    notes::SceneNotes,
+    panel::{Changed, ScenePanel},
     project::with_commas,
-    store::{self, OpenProject, SceneFile},
+    store::{self, OpenProject, Scene, SceneFile},
     style::*,
     text::count_words,
 };
+
+fn lock(file: &Mutex<SceneFile>) -> MutexGuard<'_, SceneFile> {
+    file.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Words reach the disk at most this long after they're typed.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -44,6 +50,8 @@ pub struct WritingPage {
     save_failed: bool,
     /// The scene became a copy, so the name at the top is out of date.
     name_is_old: bool,
+    /// Something changed since the last save was started.
+    unsaved: bool,
     /// A save that is waiting or running.
     saving: Option<Task<()>>,
 }
@@ -53,17 +61,49 @@ struct OpenScene {
     file: Arc<Mutex<SceneFile>>,
     editor: Entity<TextareaState>,
     name: Entity<InputState>,
-    _events: [Subscription; 2],
+    panel: Entity<ScenePanel>,
+    notes_file: Arc<Mutex<SceneFile>>,
+    /// Where the notes should be. If saving put them elsewhere, it made a copy.
+    notes_path: PathBuf,
+    _events: [Subscription; 3],
+}
+
+/// Everything read from disk for a scene, before any of it is shown.
+struct Files {
+    name: String,
+    file: SceneFile,
+    text: String,
+    notes_file: SceneFile,
+    notes: SceneNotes,
+    notes_path: PathBuf,
+}
+
+impl Files {
+    fn read(project: &OpenProject, scene: &Scene) -> store::Result<Self> {
+        let (file, text) = SceneFile::open(project.full_path(scene))?;
+        let notes_path = project.notes_path(scene);
+        let (notes_file, notes) = SceneFile::open_or_new(notes_path.clone());
+        Ok(Self {
+            name: scene.name().into(),
+            file,
+            text,
+            notes_file,
+            notes: SceneNotes::parse(&notes),
+            notes_path,
+        })
+    }
 }
 
 impl OpenScene {
-    fn new(
-        name: &str,
-        file: SceneFile,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<WritingPage>,
-    ) -> Self {
+    fn new(files: Files, window: &mut Window, cx: &mut Context<WritingPage>) -> Self {
+        let Files {
+            name,
+            file,
+            text,
+            notes_file,
+            notes,
+            notes_path,
+        } = files;
         let editor = cx.new(|cx| {
             let mut editor = TextareaState::new(window, cx).placeholder("Begin…");
             editor.set_value(text, window, cx);
@@ -72,14 +112,15 @@ impl OpenScene {
             editor.set_cursor_position(end, window, cx);
             editor
         });
-        let name = name.to_string();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let panel = cx.new(|cx| ScenePanel::new(notes, window, cx));
         let events = [
             cx.subscribe(&editor, |page, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
-                    page.save_soon(SAVE_EVERY, cx);
+                    page.changed(cx);
                 }
             }),
+            cx.subscribe(&panel, |page, _, _: &Changed, cx| page.changed(cx)),
             cx.subscribe_in(&name, window, |page, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     page.rename(window, cx);
@@ -95,12 +136,19 @@ impl OpenScene {
             file: Arc::new(Mutex::new(file)),
             editor,
             name,
+            panel,
+            notes_file: Arc::new(Mutex::new(notes_file)),
+            notes_path,
             _events: events,
         }
     }
 
     fn file(&self) -> MutexGuard<'_, SceneFile> {
-        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.file)
+    }
+
+    fn notes_file(&self) -> MutexGuard<'_, SceneFile> {
+        lock(&self.notes_file)
     }
 }
 
@@ -108,10 +156,9 @@ impl WritingPage {
     pub fn open(folder: &Path, window: &mut Window, cx: &mut App) -> store::Result<Entity<Self>> {
         let project = OpenProject::open(folder)?;
         let current = project.last_scene();
-        let scene = &project.scenes[current];
-        let (file, text) = SceneFile::open(project.full_path(scene))?;
+        let files = Files::read(&project, &project.scenes[current])?;
         Ok(cx.new(|cx| Self {
-            scene: OpenScene::new(project.scenes[current].name(), file, text, window, cx),
+            scene: OpenScene::new(files, window, cx),
             project,
             current,
             folded: HashSet::new(),
@@ -119,6 +166,7 @@ impl WritingPage {
             revision: 0,
             save_failed: false,
             name_is_old: false,
+            unsaved: false,
             saving: None,
         }))
     }
@@ -129,6 +177,11 @@ impl WritingPage {
             .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.unsaved = true;
+        self.save_soon(SAVE_EVERY, cx);
+    }
+
     /// Saves in the background, so that typing never waits for the disk.
     /// Changes made while a save is waiting are included in it.
     fn save_soon(&mut self, wait: Duration, cx: &mut Context<Self>) {
@@ -137,27 +190,32 @@ impl WritingPage {
         }
         self.saving = Some(cx.spawn(async move |page, cx| {
             cx.background_executor().timer(wait).await;
-            let Ok((file, text, revision)) = page.update(cx, |page, cx| {
+            let Ok((file, text, notes_file, notes, revision)) = page.update(cx, |page, cx| {
+                page.unsaved = false;
                 page.revision += 1;
-                let text = page.scene.editor.read(cx).text().clone();
-                (page.scene.file.clone(), text, page.revision)
+                let scene = &page.scene;
+                (
+                    scene.file.clone(),
+                    scene.editor.read(cx).text().clone(),
+                    scene.notes_file.clone(),
+                    scene.panel.read(cx).to_save(cx),
+                    page.revision,
+                )
             }) else {
                 return;
             };
-            let (result, words, text) = cx
+            let (result, words) = cx
                 .background_spawn(async move {
                     let text = text.to_string();
-                    let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-                    (file.save(&text, revision), count_words(&text), text)
+                    let result = save_both(&file, &text, &notes_file, notes, revision);
+                    (result, count_words(&text))
                 })
                 .await;
             let _ = page.update(cx, |page, cx| {
                 page.saving = None;
-                let saved = page.after_save(result, words, cx);
-                let newer_words = page.scene.editor.read(cx).value() != text.as_str();
-                if !saved {
+                if !page.after_save(result, words, cx) {
                     page.save_soon(TRY_AGAIN_AFTER, cx);
-                } else if newer_words {
+                } else if page.unsaved {
                     page.save_soon(SAVE_EVERY, cx);
                 }
             });
@@ -174,7 +232,10 @@ impl WritingPage {
         self.saving = None;
         self.revision += 1;
         let text = self.scene.editor.read(cx).value();
-        let result = self.scene.file().save(&text, self.revision);
+        let notes = self.scene.panel.read(cx).to_save(cx);
+        let (file, notes_file) = (&self.scene.file, &self.scene.notes_file);
+        let result = save_both(file, &text, notes_file, notes, self.revision);
+        self.unsaved = false;
         let saved = self.after_save(result, count_words(&text), cx);
         if !saved {
             self.save_soon(TRY_AGAIN_AFTER, cx);
@@ -205,6 +266,15 @@ impl WritingPage {
             self.moved_to_copy(&path);
         }
         self.project.scenes[self.current].words = words;
+
+        let notes_path = self.scene.notes_file().path().to_path_buf();
+        if notes_path != self.scene.notes_path {
+            self.scene.notes_path = notes_path;
+            self.notice = Some(
+                "Another app changed this scene's notes. Both versions are in the Scene notes folder."
+                    .into(),
+            );
+        }
         true
     }
 
@@ -221,6 +291,7 @@ impl WritingPage {
         // Carry on in the copy next time too. The words are already safe, so
         // failing to remember this isn't worth another message.
         let _ = self.project.remember_scene(self.current);
+        self.copy_notes();
         self.name_is_old = true;
         self.notice = Some(
             "Another app changed this scene. Its version is untouched, and yours is now in a copy."
@@ -228,11 +299,19 @@ impl WritingPage {
         );
     }
 
+    /// The copy of a scene starts with the same notes.
+    fn copy_notes(&mut self) {
+        let new = self.project.notes_path(&self.project.scenes[self.current]);
+        if store::copy_notes(&self.scene.notes_path, &new).is_ok() {
+            self.scene.notes_file().moved_to(new.clone());
+            self.scene.notes_path = new;
+        }
+    }
+
     fn show_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let scene = &self.project.scenes[index];
-        match SceneFile::open(self.project.full_path(scene)) {
-            Ok((file, text)) => {
-                self.scene = OpenScene::new(scene.name(), file, text, window, cx);
+        match Files::read(&self.project, &self.project.scenes[index]) {
+            Ok(files) => {
+                self.scene = OpenScene::new(files, window, cx);
                 self.current = index;
                 self.notice = self.project.remember_scene(index).err();
             }
@@ -304,10 +383,17 @@ impl WritingPage {
             return true;
         }
         cx.notify();
+        let old_notes = self.project.notes_path(&self.project.scenes[self.current]);
         match self.project.rename_scene(self.current, &typed) {
             Ok(()) => {
                 let path = self.project.full_path(&self.project.scenes[self.current]);
                 self.scene.file().moved_to(path);
+                // Notes that were saved as a copy stay where they are.
+                if self.scene.notes_path == old_notes {
+                    let path = self.project.notes_path(&self.project.scenes[self.current]);
+                    self.scene.notes_file().moved_to(path.clone());
+                    self.scene.notes_path = path;
+                }
                 self.notice = None;
                 true
             }
@@ -319,6 +405,15 @@ impl WritingPage {
                 false
             }
         }
+    }
+
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.project.panel_open();
+        if let Err(problem) = self.project.set_panel_open(open) {
+            self.notice = Some(problem);
+        }
+        self.focus_editor(window, cx);
+        cx.notify();
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -429,7 +524,8 @@ impl WritingPage {
                     .text_color(rgb(TEXT_MUTED))
                     .child(with_commas(words as u32)),
             )
-            .on_click(cx.listener(move |page, _, _, cx| {
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.focus_editor(window, cx);
                 if !page.folded.remove(&chapter) {
                     page.folded.insert(chapter.clone());
                 }
@@ -540,6 +636,22 @@ impl Render for WritingPage {
                             .hover(|style| style.bg(rgb(HOVER)))
                             .child(icon("icons/house.svg").size(px(18.)))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-panel")
+                            .test_support()
+                            .absolute()
+                            .right(px(12.))
+                            .top(px(7.))
+                            .p(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(HOVER)))
+                            .child(icon("icons/panel-right.svg"))
+                            .on_click(
+                                cx.listener(|page, _, window, cx| page.toggle_panel(window, cx)),
+                            ),
                     ),
             )
             .child(
@@ -550,7 +662,10 @@ impl Render for WritingPage {
                     .px(px(12.))
                     .pb(px(12.))
                     .child(self.sidebar(cx))
-                    .child(self.page()),
+                    .child(self.page())
+                    .when(self.project.panel_open(), |row| {
+                        row.child(self.scene.panel.clone())
+                    }),
             )
             .children(self.notice.clone().map(|message| {
                 div()
@@ -563,6 +678,19 @@ impl Render for WritingPage {
                     .child(notice(message))
             }))
     }
+}
+
+/// Saves the scene and its notes. A problem with one doesn't stop the other.
+fn save_both(
+    file: &Mutex<SceneFile>,
+    text: &str,
+    notes_file: &Mutex<SceneFile>,
+    notes: Option<String>,
+    revision: u64,
+) -> store::Result<()> {
+    let scene = lock(file).save(text, revision);
+    let notes = notes.map_or(Ok(()), |notes| lock(notes_file).save(&notes, revision));
+    scene.and(notes)
 }
 
 fn sidebar_row(id: impl Into<ElementId>) -> impl Clickable {

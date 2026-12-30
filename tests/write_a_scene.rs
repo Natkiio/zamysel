@@ -141,7 +141,46 @@ fn main() {
     assert_eq!(read("Chapter 2/Arrival.md"), "Chapter two begins.");
     assert!(!book.join("Chapter 2/Scene 1.md").exists());
     writer.types(" It rained.");
+
+    // The idea and notes, in the panel on the right.
+    writer.clicks("idea");
+    writer.types("Anna confronts Pyotr for telling. She comes in angry, and leaves knowing it was her own fault.");
+    writer.clicks("add-note");
+    writer.types("Whose is the twelfth clock?");
+    writer.clicks("add-note");
+    writer.types("Check: would the trams still be running this late?");
+    writer.waits(2);
+    let notes = read("Scene notes/Chapter 2/Arrival.md");
+    assert!(notes.starts_with("## The idea\n\nAnna confronts Pyotr"));
+    assert_eq!(notes.matches("## Note\n").count(), 2);
     writer.takes_picture("4-writing");
+
+    // Notes follow a rename, and stay with their own scene.
+    writer.clicks("scene-name");
+    writer.presses("cmd-a");
+    writer.types("The Argument");
+    writer.presses("enter");
+    writer.clicks(("note", 0usize));
+    writer.presses("cmd-right");
+    writer.types("!");
+    writer.clicks(("scene", 0usize));
+    assert!(read("Scene notes/Chapter 2/The Argument.md").contains("clock?!"));
+    assert!(!book.join("Scene notes/Chapter 2/Arrival.md").exists());
+    assert!(
+        !writer.sees(("note", 0usize)),
+        "another scene has its own notes"
+    );
+    assert!(!book.join("Scene notes/Chapter 1").exists());
+    writer.clicks(("scene", 2usize));
+    assert!(writer.sees(("note", 1usize)));
+    writer.clicks("scene-name");
+    writer.presses("cmd-a");
+    writer.types("Arrival");
+    writer.presses("enter");
+
+    // The panel closes, and stays closed next time.
+    writer.clicks("toggle-panel");
+    assert!(!writer.sees("scene-panel"));
 
     // Home shows it, and Carry on writing goes back to the same place.
     writer.clicks("home");
@@ -151,6 +190,9 @@ fn main() {
     );
     writer.takes_picture("5-home");
     writer.clicks("carry-on");
+    assert!(!writer.sees("scene-panel"));
+    writer.clicks("toggle-panel");
+    assert!(writer.sees(("note", 1usize)));
     writer.types(" It stopped.");
     writer.waits(2);
     assert!(read("Chapter 2/Arrival.md").ends_with("It rained. It stopped."));
@@ -162,6 +204,8 @@ fn main() {
     assert_eq!(read("Chapter 2/Arrival.md"), "From Obsidian.");
     assert!(read("Chapter 2/Arrival (Zamysel copy).md").ends_with("It stopped. Mine."));
     writer.takes_picture("6-copy");
+    let copied = read("Scene notes/Chapter 2/Arrival (Zamysel copy).md");
+    assert_eq!(copied, read("Scene notes/Chapter 2/Arrival.md"));
     writer.clicks("home");
     assert!(writer.sees("carry-on"), "a copy doesn't stop you leaving");
 
