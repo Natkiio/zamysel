@@ -1,0 +1,18 @@
+[package]
+name = "zamysel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100" # GPUI 0.3 needs it
+
+[dependencies]
+gpui-kit = "1.2.0"
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+gpui-kit = { version = "1.2.0", features = ["test-support"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "write_a_scene"
+harness = false # windows must run on the main thread
