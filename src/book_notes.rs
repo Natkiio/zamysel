@@ -40,6 +40,9 @@ pub struct BookNotes {
     chapters: Vec<Chapter>,
     /// The words being looked for.
     search: Entity<InputState>,
+    /// Has the keyboard when there are no notes, and so no search box either.
+    /// Without it, shortcuts wouldn't work on the empty page.
+    empty: FocusHandle,
     /// Only notes from scenes with this tag are shown.
     tag: Option<String>,
     /// The list of tags is open.
@@ -74,6 +77,8 @@ impl BookNotes {
             chapters: Vec::new(),
             // the search box,
             search,
+            // something to hold the keyboard without it,
+            empty: cx.focus_handle(),
             // every tag,
             tag: None,
             // with their list closed,
@@ -116,8 +121,15 @@ impl BookNotes {
         self.list.scroll_to(place);
     }
 
-    /// Puts the cursor in the search box.
+    /// Puts the cursor in the search box, if there is one.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With no notes there is no search box, so the page itself gets it.
+        if self.chapters.is_empty() {
+            // Give it the keyboard,
+            self.empty.focus(window, cx);
+            // and stop here.
+            return;
+        }
         // Give it the keyboard.
         self.search
             // This is how to do that.
@@ -720,6 +732,8 @@ impl Render for BookNotes {
             .id("book-notes-page")
             // Let our tests find it.
             .test_support()
+            // Let it have the keyboard, but only when it is empty.
+            .when(!any, |page| page.track_focus(&self.empty))
             // Let the list of tags be placed from its corners.
             .relative()
             // Fill the space there is.

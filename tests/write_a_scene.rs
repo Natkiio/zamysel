@@ -166,6 +166,84 @@ impl Writer {
         });
     }
 
+    /// Drags something sideways and lets go, like the edge of a panel.
+    fn pulls(&mut self, id: impl Into<ElementId>, by: f32) {
+        // Turn the name into the kind that the window knows.
+        let id = id.into();
+        // This is where the mouse is.
+        let mut position = Point::default();
+        // Do this in the window:
+        self.acts(|window, cx| {
+            // find the middle of it,
+            position = window.find(id).bounds().center();
+            // and press the button there.
+            let down = MouseDownEvent {
+                // This is the left one,
+                button: MouseButton::Left,
+                // in that place,
+                position,
+                // for the first time.
+                click_count: 1,
+                // Leave everything else as it normally is.
+                ..Default::default()
+            };
+            // Send that to the window.
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+        });
+        // Go there in two steps, as a hand would.
+        for step in [by / 2., by] {
+            // Do this in the window:
+            self.acts(|window, cx| {
+                // move the mouse,
+                let moved = MouseMoveEvent {
+                    // to the new place,
+                    position: position + point(px(step), px(3.)),
+                    // with the button still down.
+                    pressed_button: Some(MouseButton::Left),
+                    // Leave everything else as it normally is.
+                    ..Default::default()
+                };
+                // and tell the window.
+                window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+            });
+        }
+        // Take a picture while it is held.
+        self.takes_picture("38-dragging");
+        // Do this in the window:
+        self.acts(|window, cx| {
+            // let go of the button,
+            let up = MouseUpEvent {
+                // the left one,
+                button: MouseButton::Left,
+                // in the new place.
+                position: position + point(px(by), px(3.)),
+                // It was pressed once.
+                click_count: 1,
+                // Leave everything else as it normally is.
+                ..Default::default()
+            };
+            // and tell the window.
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    }
+
+    /// Where something begins and ends, from the left of the window.
+    fn sides_of(&mut self, id: impl Into<ElementId>) -> (f32, f32) {
+        // Turn the name into the kind that the window knows.
+        let id = id.into();
+        // Start with nothing.
+        let mut sides = (0., 0.);
+        // Do this in the window:
+        self.acts(|window, _| {
+            // find it,
+            let bounds = window.find(id).bounds();
+            // and note both sides.
+            sides = (bounds.left().into(), bounds.right().into());
+        });
+        // Hand them back.
+        sides
+    }
+
     /// How far something is from the top of the window.
     fn place_of(&mut self, id: impl Into<ElementId>) -> Pixels {
         // Turn the name into the kind that the window knows.
@@ -370,7 +448,7 @@ impl Writer {
 
 // The test starts here.
 /// The parts of this test. They share nothing, so they can run side by side.
-const PARTS: [(&str, fn()); 9] = [
+const PARTS: [(&str, fn()); 10] = [
     // Making a project and writing in it.
     ("writes", writes_a_scene),
     // Moving, renaming and deleting scenes.
@@ -387,6 +465,8 @@ const PARTS: [(&str, fn()); 9] = [
     ("tags", tags_scenes),
     // The page with every scene's notes.
     ("notes", gathers_notes),
+    // Hiding the panels and making them wider.
+    ("panels", moves_panels),
     // Projects from other folders.
     ("folders", opens_folders),
 ];
@@ -2075,6 +2155,158 @@ fn gathers_notes() {
     writer.presses("cmd-shift-t");
     // The page is gone.
     assert!(!writer.sees("book-notes-page"));
+}
+
+/// Hiding the panels, and making them wider and narrower.
+fn moves_panels() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // A way to read the project's settings.
+    let settings = || fs::read_to_string(library.join("Book/zamysel.toml")).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // A double-click on the title bar is for the Mac, and changes nothing here.
+    writer.acts(|window, cx| window.double_click("title-bar", cx));
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+    // Write something.
+    writer.types("One");
+
+    // Hide the list of scenes.
+    writer.clicks("toggle-sidebar");
+    // It is gone, and so is its edge.
+    assert!(!writer.sees("add-scene") && !writer.sees("sidebar-edge"));
+    // The house and the button are still there.
+    assert!(writer.sees("home") && writer.sees("toggle-sidebar"));
+    // The cursor is still in the story.
+    writer.types(" two");
+    // See where the scene's name is.
+    let (left, right) = writer.sides_of("scene-name");
+    // It is in the middle of what is left: from 12 to 908.
+    assert_eq!((left + right) / 2., 460.);
+    // Save a picture called “36-no-sidebar”.
+    writer.takes_picture("36-no-sidebar");
+    // Hide the other panel too.
+    writer.clicks("toggle-panel");
+    // Save a picture called “37-no-panels”.
+    writer.takes_picture("37-no-panels");
+    // See where the scene's name is now.
+    let (left, right) = writer.sides_of("scene-name");
+    // It is in the middle of the window.
+    assert_eq!((left + right) / 2., 600.);
+    // Go home,
+    writer.clicks("home");
+    // and come back.
+    writer.clicks("carry-on");
+    // Both are still hidden.
+    assert!(!writer.sees("add-scene") && !writer.sees("scene-panel"));
+    // Bring them back.
+    writer.clicks("toggle-panel");
+    // This is the other one.
+    writer.clicks("toggle-sidebar");
+    // They are as wide as before: the edges are 10 points, around 252 and 908.
+    assert_eq!(writer.sides_of("sidebar-edge"), (247., 257.));
+    // This is the other one.
+    assert_eq!(writer.sides_of("panel-edge"), (903., 913.));
+
+    // Click an edge without moving it.
+    writer.pulls("sidebar-edge", 0.);
+    // That saves nothing.
+    assert!(!settings().contains("sidebar_width"));
+    // Make the panel wider.
+    writer.pulls("panel-edge", -60.);
+    // Its edge went along,
+    assert_eq!(writer.sides_of("panel-edge"), (843., 853.));
+    // and the panel fills the space.
+    assert_eq!(writer.sides_of("scene-panel"), (848., 1188.));
+    // It is saved,
+    assert!(settings().contains("panel_width = 340.0"));
+    // and the other one is as it was.
+    assert_eq!(writer.sides_of("sidebar-edge"), (247., 257.));
+    // Make the list of scenes wider.
+    writer.pulls("sidebar-edge", 80.);
+    // Its edge went along.
+    assert_eq!(writer.sides_of("sidebar-edge"), (327., 337.));
+    // Pull it much too far.
+    writer.pulls("sidebar-edge", 700.);
+    // It stops at 400 points.
+    assert_eq!(writer.sides_of("sidebar-edge"), (407., 417.));
+    // Push it much too far back.
+    writer.pulls("sidebar-edge", -700.);
+    // It stops at 200 points.
+    assert_eq!(writer.sides_of("sidebar-edge"), (207., 217.));
+    // Moving the mouse after that does nothing more.
+    writer.points_at("scene-name");
+    // The edge is still there.
+    assert_eq!(writer.sides_of("sidebar-edge"), (207., 217.));
+    // Dragging didn't take the keyboard from the story.
+    writer.types(" three");
+
+    // Hide the list of scenes and open it again.
+    writer.clicks("toggle-sidebar");
+    // This is the second time.
+    writer.clicks("toggle-sidebar");
+    // It is as wide as it was.
+    assert_eq!(writer.sides_of("sidebar-edge"), (207., 217.));
+    // Go home,
+    writer.clicks("home");
+    // and come back.
+    writer.clicks("carry-on");
+    // Both are as wide as they were.
+    assert_eq!(writer.sides_of("sidebar-edge"), (207., 217.));
+    // This is the other one.
+    assert_eq!(writer.sides_of("panel-edge"), (843., 853.));
+    // Save a picture called “39-narrow-and-wide”.
+    writer.takes_picture("39-narrow-and-wide");
+    // Double-click both edges.
+    writer.acts(|window, cx| window.double_click("sidebar-edge", cx));
+    // This is the other one.
+    writer.acts(|window, cx| window.double_click("panel-edge", cx));
+    // They have their usual width again,
+    assert_eq!(writer.sides_of("sidebar-edge"), (247., 257.));
+    // both of them.
+    assert_eq!(writer.sides_of("panel-edge"), (903., 913.));
+    // Nothing about widths is left in the settings.
+    assert!(!settings().contains("_width"));
+
+    // On the page with all the notes there is only the one on the left.
+    writer.clicks("book-notes");
+    // The other edge is gone with its panel.
+    assert!(writer.sees("sidebar-edge") && !writer.sees("panel-edge"));
+    // Hide the list of scenes here,
+    writer.clicks("toggle-sidebar");
+    // which leaves the notes.
+    assert!(!writer.sees("add-scene") && writer.sees("book-notes-page"));
+    // Make a new scene, which works without the list.
+    writer.presses("cmd-n");
+    // Give it a tag.
+    writer.clicks("add-tag");
+    // Type its name.
+    writer.types("Anna");
+    // Press Enter,
+    writer.presses("enter");
+    // and stop adding tags.
+    writer.presses("escape");
+    // Click the tag, to see its scenes.
+    writer.clicks(("tag", 0usize));
+    // That needs the list, so it is open again.
+    assert!(writer.sees("shown-tag"));
+    // Turn on typewriter mode.
+    writer.presses("cmd-shift-t");
+    // It has no panels, so there are no edges to drag.
+    assert!(!writer.sees("sidebar-edge") && !writer.sees("panel-edge"));
+    // Wait until everything is saved.
+    writer.waits(2);
+    // All that was typed is in the first scene.
+    let text = fs::read_to_string(library.join("Book/Chapter 1/Scene 1.md")).unwrap();
+    // Nothing went anywhere else.
+    assert_eq!(text, "One two three");
 }
 
 /// Opens projects that are kept outside the Zamysel folder.

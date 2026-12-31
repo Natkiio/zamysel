@@ -16,7 +16,7 @@ use gpui_kit::{
 // Pack these pictures into the app:
 gpui_kit::assets::icon_assets!(pub Icons, [
     // the ones we use, by name.
-    ArrowRight, Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Search, Settings, StickyNote, Tag, Target, X,
+    ArrowRight, Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelLeft, PanelRight, Plus, Search, Settings, StickyNote, Tag, Target, X,
 ]);
 
 /// A colour of the app: how it is in dark mode, and how it is on light paper.
