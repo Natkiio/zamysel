@@ -113,7 +113,7 @@ impl Finder {
 }
 
 // Writes text in one way only, so that the same words always look the same.
-fn even(text: &str, match_case: bool) -> String {
+pub(crate) fn even(text: &str, match_case: bool) -> String {
     // The Mac can write é as one letter, or as an e with an accent after it.
     let text: String = match is_nfc(text) {
         // It is all in the first way already,

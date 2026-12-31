@@ -6,6 +6,8 @@ pub mod find;
 pub mod goals;
 // Finding bold, italics and headings, and hiding their symbols.
 pub mod markdown;
+// Which notes the Book notes page shows.
+pub mod note_list;
 // The idea, tags, goal and notes of a scene.
 pub mod notes;
 // The list of projects kept outside the Zamysel folder.
@@ -29,6 +31,8 @@ pub mod typewriter;
 
 // What you see, drawn with GPUI.
 pub mod app;
+// The page with every scene's notes.
+pub mod book_notes;
 // The box that the story is written in.
 pub mod editor;
 // The bar for finding and replacing words.

@@ -26,6 +26,8 @@ impl WritingPage {
     pub fn toggle_typewriter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Take the opposite of what it is now.
         let on = !self.project.typewriter();
+        // It is for writing, so go back to the open scene.
+        self.showing_notes = false;
         // Save the choice. If that fails:
         if let Err(problem) = self.project.set_typewriter(on) {
             // Show the writer what went wrong.

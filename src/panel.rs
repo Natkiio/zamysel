@@ -52,6 +52,8 @@ pub struct ScenePanel {
     idea: Field,
     // A box for each note.
     notes: Vec<Field>,
+    /// How far down the panel is scrolled.
+    scroll: ScrollHandle,
     /// Nothing is written to disk until the writer changes something.
     changed: bool,
 }
@@ -102,6 +104,8 @@ impl ScenePanel {
                 .map(|note| Self::note(note, window, cx))
                 // gather the boxes into a list,
                 .collect(),
+            // starting at the top,
+            scroll: ScrollHandle::new(),
             // and nothing to save yet.
             changed: false,
         }
@@ -516,6 +520,58 @@ impl ScenePanel {
         )
     }
 
+    /// The notes as they are now. Empty ones are left out, as when saving.
+    pub fn notes(&self, cx: &App) -> Vec<String> {
+        // Take the text of each one, without spaces around it.
+        let notes = self.notes.iter().map(|note| said(note, cx));
+        // Keep the ones that say something.
+        notes.filter(|note| !note.is_empty()).collect()
+    }
+
+    /// Puts the cursor in a note and brings it into sight. If the notes have
+    /// changed since they were listed, it looks for the one with this text.
+    pub fn go_to_note(
+        // The panel, which we may change.
+        &mut self,
+        // Which note it was.
+        index: usize,
+        // What it said.
+        text: &str,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives back nothing.
+    ) {
+        // Number the boxes, and leave out the empty ones.
+        let notes = self.notes.iter().enumerate();
+        // Keep each number with its text.
+        let notes = notes.map(|(i, note)| (i, said(note, cx)));
+        // Gather them into a list.
+        let notes: Vec<_> = notes.filter(|(_, note)| !note.is_empty()).collect();
+        // Take the one with that number, if it still says the same,
+        let same = notes.get(index).filter(|(_, note)| note == text);
+        // or else look for the text.
+        let same = same.or_else(|| notes.iter().find(|(_, note)| note == text));
+        // If it is gone, there is nowhere to go.
+        let Some(&(i, _)) = same else {
+            // Stop here.
+            return;
+        };
+        // Put the cursor in it.
+        self.notes[i]
+            // Take its text,
+            .text
+            // and give it the keyboard.
+            .update(cx, |note, cx| note.focus(window, cx));
+        // Count what is above the notes in the panel: a line of tags may be there.
+        let above = 4 + usize::from(!self.tags.is_empty());
+        // Bring it into sight.
+        self.scroll.scroll_to_item(above + i);
+        // Ask for the panel to be drawn again.
+        cx.notify();
+    }
+
     /// What to save, or `None` if nothing has been changed.
     pub fn to_save(&self, cx: &App) -> Option<String> {
         // A way to read the text in a box.
@@ -617,6 +673,8 @@ impl Render for ScenePanel {
                     .min_h_0()
                     // Let it scroll up and down.
                     .overflow_y_scroll()
+                    // Remember how far, so that a note can be brought into sight.
+                    .track_scroll(&self.scroll)
                     // Leave 16 points inside it, on the left and right.
                     .px(px(16.))
                     // Leave 14 points inside it, at the top.
@@ -673,6 +731,12 @@ impl Render for ScenePanel {
                     ),
             )
     }
+}
+
+// What a note says, without spaces around it.
+fn said(note: &Field, cx: &App) -> String {
+    // Read the text in its box.
+    note.text.read(cx).value().trim().to_string()
 }
 
 /// A line, then a heading with room for a button.

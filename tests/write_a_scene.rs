@@ -143,8 +143,45 @@ impl Writer {
         found
     }
 
+    /// Puts the mouse over something.
+    fn points_at(&mut self, id: impl Into<ElementId>) {
+        // Turn the name into the kind that the window knows.
+        let id = id.into();
+        // Do this in the window:
+        self.acts(|window, cx| {
+            // find the middle of it,
+            let position = window.find(id).bounds().center();
+            // and move the mouse there.
+            window.dispatch_event(
+                // This is a mouse that moves,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    // to there,
+                    position,
+                    // with no buttons down.
+                    ..Default::default()
+                }),
+                // The window needs the app for this.
+                cx,
+            );
+        });
+    }
+
+    /// How far something is from the top of the window.
+    fn place_of(&mut self, id: impl Into<ElementId>) -> Pixels {
+        // Turn the name into the kind that the window knows.
+        let id = id.into();
+        // Start with nothing.
+        let mut top = px(0.);
+        // Find it in the window, and note its top edge.
+        self.acts(|window, _| top = window.find(id).bounds().top());
+        // Hand that back.
+        top
+    }
+
     /// What something says to screen readers.
-    fn reads(&mut self, id: &'static str) -> String {
+    fn reads(&mut self, id: impl Into<ElementId>) -> String {
+        // Turn the name into the kind that the window knows.
+        let id = id.into();
         // Nothing is read yet.
         let mut text = String::new();
         // Look at what is on the page.
@@ -188,6 +225,26 @@ impl Writer {
             // If it is further off, say where it is.
             "the found words are at {middle}"
         );
+    }
+
+    /// How long the scrollbar at the right edge is, in points.
+    fn scrollbar(&mut self) -> f32 {
+        // Draw the window first.
+        self.acts(|_, _| {});
+        // Take a picture of it.
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // See how many dots there are in a point.
+        let scale = picture.height() as f32 / 820.;
+        // The scrollbar is this far from the left.
+        let x = (1181. * scale) as u32;
+        // This is the colour of the page beside it.
+        let page = picture.get_pixel(x - 40, 0).0;
+        // Go down along it, below the title bar.
+        let rows = (44 * scale as u32)..picture.height();
+        // Count the dots that aren't the colour of the page.
+        let rows = rows.filter(|&y| picture.get_pixel(x, y).0 != page);
+        // Turn that into points.
+        rows.count() as f32 / scale
     }
 
     /// Whether the page is dark, going by its top left corner.
@@ -312,7 +369,72 @@ impl Writer {
 }
 
 // The test starts here.
+/// The parts of this test. They share nothing, so they can run side by side.
+const PARTS: [(&str, fn()); 9] = [
+    // Making a project and writing in it.
+    ("writes", writes_a_scene),
+    // Moving, renaming and deleting scenes.
+    ("manages", manages_scenes),
+    // Typewriter mode.
+    ("typewriter", writes_in_typewriter_mode),
+    // Bold, italics and headings.
+    ("markdown", writes_markdown),
+    // Light mode.
+    ("light", writes_on_paper),
+    // Finding and replacing words.
+    ("finds", finds_words),
+    // Tags.
+    ("tags", tags_scenes),
+    // The page with every scene's notes.
+    ("notes", gathers_notes),
+    // Projects from other folders.
+    ("folders", opens_folders),
+];
+
+// Runs every part, or only the ones that were asked for.
 fn main() {
+    // Look at the words after the command, to see if one is a part's name.
+    let asked = std::env::args().skip(1);
+    // Find that part.
+    let asked = asked.filter_map(|word| PARTS.into_iter().find(|(name, _)| *name == word));
+    // Gather what was asked for.
+    let asked: Vec<_> = asked.collect();
+    // If there is something, do only that.
+    if !asked.is_empty() {
+        // Run each one,
+        asked.iter().for_each(|(_, part)| part());
+        // and stop here.
+        return;
+    }
+    // Windows need the main thread, so each part gets a program of its own.
+    let this = std::env::current_exe().unwrap();
+    // Start a few at a time, so that the computer can keep up.
+    for parts in PARTS.chunks(5) {
+        // Start each one:
+        let started = parts.iter().map(|(name, _)| {
+            // run this same test, with the name of the part.
+            let part = std::process::Command::new(&this).arg(name).spawn();
+            // Keep its name with it.
+            (name, part.unwrap())
+        });
+        // Gather them first, so that they have all started.
+        let started: Vec<_> = started.collect();
+        // Wait for all of them.
+        let ended = started.into_iter().map(|(name, mut part)| {
+            // See if it worked.
+            (name, part.wait().unwrap().success())
+        });
+        // Gather the ones that failed.
+        let failed: Vec<_> = ended.filter(|(_, ok)| !ok).collect();
+        // There should be none.
+        assert!(failed.is_empty(), "these parts failed: {failed:?}");
+    }
+    // Say that it all worked.
+    println!("write_a_scene: ok");
+}
+
+/// Makes a project and writes in it.
+fn writes_a_scene() {
     // Make a temporary folder that cleans itself up.
     let dir = tempfile::tempdir().unwrap();
     // Keep the projects in a folder inside it.
@@ -665,23 +787,6 @@ fn main() {
     assert_eq!(read("Chapter 2/Arrival (Zamysel copy).md"), "Again.");
     // Ours are in a second copy.
     assert!(read("Chapter 2/Arrival (Zamysel copy 2).md").ends_with("Mine. Quick."));
-
-    // Now test moving, renaming and deleting scenes.
-    manages_scenes();
-    // Then typewriter mode.
-    writes_in_typewriter_mode();
-    // Then bold, italics and headings.
-    writes_markdown();
-    // Then light mode.
-    writes_on_paper();
-    // Then finding and replacing words.
-    finds_words();
-    // Then tags.
-    tags_scenes();
-    // Then projects from other folders.
-    opens_folders();
-    // Say that it all worked.
-    println!("write_a_scene: ok");
 }
 
 /// Renames, reorders, deletes and brings back scenes and chapters.
@@ -1758,6 +1863,218 @@ fn tags_scenes() {
     assert!(writer.sees(("tag", 1usize)) && !writer.sees(("tag", 2usize)));
     // They are in the file with the new name.
     assert_eq!(notes("Chapter 1/The Shop.md"), "## Tags\n\nAnna, clocks\n");
+}
+
+/// Every scene's notes on one page.
+fn gathers_notes() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The project will be here.
+    let book = library.join("Book");
+    // A way to read its files.
+    let read = |file: &str| fs::read_to_string(book.join(file)).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+    // Write something.
+    writer.types("The first scene.");
+
+    // Open the page. There is nothing on it yet.
+    writer.clicks("book-notes");
+    // It is there.
+    assert!(writer.sees("book-notes-page"));
+    // The scene and its panel are not.
+    assert!(!writer.sees("scene-name") && !writer.sees("scene-panel"));
+    // Neither is the button for the panel.
+    assert!(!writer.sees("toggle-panel"));
+    // There is nothing to search.
+    assert!(!writer.sees("notes-search"));
+    // Save a picture called “30-no-notes”.
+    writer.takes_picture("30-no-notes");
+    // Type something by accident.
+    writer.types("oops");
+    // Go back to the scene that was open.
+    writer.clicks(("scene", 0usize));
+    // Its panel is back.
+    assert!(writer.sees("scene-panel"));
+    // Go on writing.
+    writer.types(" More.");
+    // Wait until it is saved.
+    writer.waits(2);
+    // Nothing typed on the other page ended up in the story.
+    assert_eq!(read("Chapter 1/Scene 1.md"), "The first scene. More.");
+
+    // Write a note, and don't wait for it to be saved.
+    writer.clicks("add-note");
+    // This is what it says.
+    writer.types("Did the clock strike eleven or midnight?");
+    // Add a tag as well.
+    writer.clicks("add-tag");
+    // Type its name.
+    writer.types("Anna");
+    // Press Enter.
+    writer.presses("enter");
+    // Open the page straight away.
+    writer.clicks("book-notes");
+    // The note is there.
+    assert_eq!(writer.reads("notes-count"), "1 note");
+    // It is safe on the disk too.
+    assert!(read("Scene notes/Chapter 1/Scene 1.md").contains("midnight?"));
+
+    // Another app adds scenes with notes, while Zamysel is at home.
+    writer.clicks("home");
+    // Make a chapter with 40 scenes.
+    fs::create_dir_all(book.join("Chapter 2")).unwrap();
+    // Their notes go here.
+    fs::create_dir_all(book.join("Scene notes/Chapter 2")).unwrap();
+    // For each one:
+    for n in 10..50 {
+        // write the scene,
+        fs::write(book.join(format!("Chapter 2/Part {n}.md")), "Words.").unwrap();
+        // and choose its tags and its idea.
+        let start = "## Tags\n\nneeds work, clocks\n\n## The idea\n\nHidden idea.";
+        // Its first note has a number,
+        let first = format!("## Note\n\nNote one of part {n}.");
+        // and its second one is long, to see how it wraps.
+        let second = "## Note\n\nCheck: would the trams still be running this late? The letter says it was after midnight, and the last one is usually at half past eleven.";
+        // Work out where they go.
+        let file = book.join(format!("Scene notes/Chapter 2/Part {n}.md"));
+        // Write them.
+        fs::write(file, format!("{start}\n\n{first}\n\n{second}\n")).unwrap();
+    }
+    // Go back to the project.
+    writer.clicks("carry-on");
+    // Open the page.
+    writer.clicks("book-notes");
+    // All the notes are there.
+    assert_eq!(writer.reads("notes-count"), "81 notes");
+    // The scrollbar is short, because most of them are out of sight.
+    let bar = writer.scrollbar();
+    // It would be 400 points if only the drawn rows counted.
+    assert!((20. ..120.).contains(&bar), "the scrollbar is {bar} points");
+    // Point at the second one.
+    writer.points_at(("book-note", 5usize));
+    // Save a picture called “31-book-notes”.
+    writer.takes_picture("31-book-notes");
+    // Only the ones in sight are drawn.
+    assert!(!writer.sees(("book-note", 100usize)));
+
+    // Look for some words. The page has the keyboard already.
+    writer.types("PART 4");
+    // Ten scenes have that.
+    assert_eq!(writer.reads("notes-count"), "10 of 81 notes");
+    // An idea isn't a note.
+    writer.presses("cmd-f");
+    // That selected the words, so this replaces them.
+    writer.types("hidden idea");
+    // Nothing is found.
+    assert_eq!(writer.reads("notes-count"), "0 of 81 notes");
+    // Save a picture called “32-no-notes-match”.
+    writer.takes_picture("32-no-notes-match");
+    // Escape clears the search.
+    writer.presses("escape");
+    // Everything is back.
+    assert_eq!(writer.reads("notes-count"), "81 notes");
+
+    // Open the list of tags.
+    writer.clicks("notes-tag");
+    // Save a picture called “33-notes-tags”.
+    writer.takes_picture("33-notes-tags");
+    // Escape closes it.
+    writer.presses("escape");
+    // It is gone.
+    assert!(!writer.sees("every-tag"));
+    // Open it again.
+    writer.clicks("notes-tag");
+    // Pick the first one, which is Anna.
+    writer.clicks(("notes-tags", 0usize));
+    // Only her note is left.
+    assert_eq!(writer.reads("notes-count"), "1 of 81 notes");
+    // The box says so.
+    assert_eq!(writer.reads("notes-tag"), "Anna");
+    // Clear it with the cross.
+    writer.clicks("clear-notes-tag");
+    // Everything is back.
+    assert_eq!(writer.reads("notes-count"), "81 notes");
+    // That didn't open the list.
+    assert!(!writer.sees("every-tag"));
+    // Click the first tag beside a scene.
+    writer.clicks(SharedString::from("notes tag 4 0"));
+    // Only its notes are left.
+    assert_eq!(writer.reads("notes-count"), "80 of 81 notes");
+    // Save a picture called “34-notes-one-tag”.
+    writer.takes_picture("34-notes-one-tag");
+
+    // Scroll down a little.
+    writer.scrolls(-1500.);
+    // Find a note that is in sight now: the second of its scene.
+    let row = (20..60).find(|&i| i % 3 == 0 && writer.sees(("book-note", i)));
+    // There is one.
+    let row: usize = row.expect("a note in sight");
+    // Remember where it is.
+    let place = writer.place_of(("book-note", row));
+    // Close the panel in the scene first, to see that it opens again.
+    writer.clicks(("scene", 0usize));
+    // This is the button for it.
+    writer.clicks("toggle-panel");
+    // It is closed.
+    assert!(!writer.sees("scene-panel"));
+    // Come back.
+    writer.clicks("book-notes");
+    // The tag is still chosen,
+    assert_eq!(writer.reads("notes-count"), "80 of 81 notes");
+    // and the page is where it was.
+    assert_eq!(writer.place_of(("book-note", row)), place);
+    // Go to that note.
+    writer.clicks(("book-note", row));
+    // Its scene is shown, with the panel.
+    assert!(writer.sees("scene-name") && writer.sees("scene-panel"));
+    // Save a picture called “35-went-to-note”.
+    writer.takes_picture("35-went-to-note");
+    // The cursor is in the note, so typing changes it.
+    writer.presses("cmd-a");
+    // Type over it.
+    writer.types("Trams stop at eleven.");
+    // Come back before it is saved.
+    writer.clicks("book-notes");
+    // The page is still where it was.
+    assert_eq!(writer.place_of(("book-note", row)), place);
+    // The note says the new words.
+    assert_eq!(writer.reads(("book-note", row)), "Trams stop at eleven.");
+    // Work out which scene it was: each has a name and two notes, after the chapter.
+    let file = format!("Scene notes/Chapter 2/Part {}.md", 10 + (row - 3) / 3);
+    // Its first note, its idea and its tags are untouched, and the second one is new.
+    let part = 10 + (row - 3) / 3;
+    // Check that these two are the same:
+    assert_eq!(
+        // the file,
+        read(&file),
+        // and what should be in it.
+        format!(
+            // Only the last line is different.
+            "## Tags\n\nneeds work, clocks\n\n## The idea\n\nHidden idea.\n\n## Note\n\nNote one of part {part}.\n\n## Note\n\nTrams stop at eleven.\n"
+        )
+    );
+    // The other scenes' notes weren't written again.
+    assert!(read("Scene notes/Chapter 2/Part 49.md").contains("The letter says"));
+
+    // A new scene leaves the page, ready to write in.
+    writer.presses("cmd-n");
+    // The page is gone.
+    assert!(!writer.sees("book-notes-page"));
+    // Go back to it.
+    writer.clicks("book-notes");
+    // Typewriter mode is for writing, so it leaves too.
+    writer.presses("cmd-shift-t");
+    // The page is gone.
+    assert!(!writer.sees("book-notes-page"));
 }
 
 /// Opens projects that are kept outside the Zamysel folder.

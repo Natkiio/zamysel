@@ -507,6 +507,8 @@ pub struct Scene {
     pub words: usize,
     /// Kept in the scene's notes file.
     pub tags: Vec<String>,
+    /// From the same file. The scene's idea isn't one of them.
+    pub notes: Vec<String>,
 }
 
 // What a scene can tell about itself.
@@ -762,16 +764,42 @@ impl OpenProject {
                 // Count its words.
                 let words = count_words(&String::from_utf8_lossy(&text));
                 // Read the notes that belong to it.
-                let notes = fs::read(self.folder.join(NOTES_FOLDER).join(&path));
-                // If there are none, use nothing.
-                let notes = notes.unwrap_or_default();
-                // Take the tags out of them.
-                let tags = SceneNotes::parse(&String::from_utf8_lossy(&notes)).tags;
-                // Put it all together.
-                Scene { path, words, tags }
+                let SceneNotes { tags, notes, .. } = self.read_notes_of(&path);
+                // Put it all together:
+                Scene {
+                    // where it is,
+                    path,
+                    // how many words it has,
+                    words,
+                    // its tags,
+                    tags,
+                    // and its notes.
+                    notes,
+                }
             })
             // Gather the results into a list.
             .collect();
+    }
+
+    // Reads the notes of the scene at this place in the project.
+    fn read_notes_of(&self, path: &str) -> SceneNotes {
+        // Read the file. Most scenes don't have one.
+        let notes = fs::read(self.folder.join(NOTES_FOLDER).join(path)).unwrap_or_default();
+        // Take it apart.
+        SceneNotes::parse(&String::from_utf8_lossy(&notes))
+    }
+
+    /// Reads every scene's notes and tags again, in case another app changed them.
+    pub fn reread_notes(&mut self) {
+        // For each scene:
+        for i in 0..self.scenes.len() {
+            // Read its file.
+            let SceneNotes { tags, notes, .. } = self.read_notes_of(&self.scenes[i].path);
+            // Keep the tags,
+            self.scenes[i].tags = tags;
+            // and the notes.
+            self.scenes[i].notes = notes;
+        }
     }
 
     /// Adds an empty scene to the end of a chapter and returns its position.
@@ -815,8 +843,10 @@ impl OpenProject {
                             path,
                             // no words,
                             words: 0,
-                            // and no tags.
+                            // no tags,
                             tags: Vec::new(),
+                            // and no notes.
+                            notes: Vec::new(),
                         },
                     );
                     // Save the settings, or stop if that fails.
@@ -1986,6 +2016,40 @@ mod tests {
             // the tags are back too.
             ["Three/New.md"]
         );
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that every scene knows its notes, without changing any files.
+    fn notes_are_read_again_when_asked() {
+        // Start with the small book.
+        let (_dir, folder, _) = small_book();
+        // Find the first scene's notes.
+        let notes = folder.join("Scene notes/One/A.md");
+        // They will have an idea and two notes.
+        let text = "## The idea\n\nidea\n\n## Note\n\nfirst\n\n## Note\n\nsecond\n";
+        // Write them.
+        fs::write(&notes, text).unwrap();
+        // Open that project.
+        let mut project = OpenProject::open(&folder).unwrap();
+        // Both notes are there, and the idea isn't one of them.
+        assert_eq!(project.scenes[0].notes, ["first", "second"]);
+        // Another app writes other notes, with a tag.
+        fs::write(&notes, "## Tags\n\nAnna\n\n## Note\n\nthird\n").unwrap();
+        // Another app leaves something in a file that isn't text.
+        fs::write(folder.join("Scene notes/Two/C.md"), b"## Note\n\n\xff\xfe").unwrap();
+        // Look at every file, to compare later.
+        let before = everything_in(&folder);
+        // Read the notes again.
+        project.reread_notes();
+        // The new note is there,
+        assert_eq!(project.scenes[0].notes, ["third"]);
+        // and so is the tag.
+        assert_eq!(project.scenes[0].tags, ["Anna"]);
+        // A scene without notes still has none.
+        assert!(project.scenes[1].notes.is_empty());
+        // Reading changed nothing on the disk.
+        assert_eq!(everything_in(&folder), before);
     }
 
     // The next function is a test.
