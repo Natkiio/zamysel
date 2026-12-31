@@ -615,6 +615,8 @@ fn main() {
     manages_scenes();
     // Then typewriter mode.
     writes_in_typewriter_mode();
+    // Then bold, italics and headings.
+    writes_markdown();
     // Then tags.
     tags_scenes();
     // Then projects from other folders.
@@ -1022,6 +1024,137 @@ fn writes_in_typewriter_mode() {
             // it should end with what was typed.
             .ends_with("The last line.! More.")
     );
+}
+
+/// Makes words bold and italic, and makes headings, in every way there is.
+fn writes_markdown() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The scene will be here.
+    let scene = library.join("Book/Chapter 1/Scene 1.md");
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+
+    // Open the format menu.
+    writer.presses("cmd-/");
+    // It is there.
+    assert!(writer.sees("format-menu"));
+    // Go down to Heading 1.
+    writer.presses("down");
+    // That is one row more.
+    writer.presses("down");
+    // Save a picture called “13-format-menu”.
+    writer.takes_picture("13-format-menu");
+    // Choose it.
+    writer.presses("enter");
+    // The menu closes.
+    assert!(!writer.sees("format-menu"));
+    // Write the heading.
+    writer.types("The Clockmaker’s Shop");
+    // Press Enter.
+    writer.presses("enter");
+    // Write some words,
+    writer.types("“I told her what she ");
+    // open the menu again,
+    writer.presses("cmd-/");
+    // choose italic with the mouse,
+    writer.clicks("format-italic");
+    // write one word,
+    writer.types("asked");
+    // go back to plain letters with the shortcut,
+    writer.presses("cmd-i");
+    // and write the rest.
+    writer.types(" me.”");
+    // Press Enter.
+    writer.presses("enter");
+    // Make the second heading with its shortcut.
+    writer.presses("cmd-2");
+    // Write it.
+    writer.types("After the tram");
+    // Press Enter.
+    writer.presses("enter");
+    // Write a line.
+    writer.types("He set down the screwdriver.");
+    // Press Enter.
+    writer.presses("enter");
+    // Make the third heading.
+    writer.presses("cmd-3");
+    // Write it.
+    writer.types("The twelfth clock");
+    // Press Enter.
+    writer.presses("enter");
+    // Write the last line, with one word in bold.
+    writer.types("She was **sure** of it");
+
+    // Escape closes the menu and changes nothing.
+    writer.presses("cmd-/");
+    // Press Escape.
+    writer.presses("escape");
+    // It is gone.
+    assert!(!writer.sees("format-menu"));
+    // Open it once more.
+    writer.presses("cmd-/");
+    // Typing closes it too.
+    writer.types(".");
+    // It is gone again.
+    assert!(!writer.sees("format-menu"));
+    // Save a picture called “14-markdown-hidden”.
+    writer.takes_picture("14-markdown-hidden");
+    // Wait 2 seconds.
+    writer.waits(2);
+    // This is what should be in the file: plain Markdown.
+    let all = "# The Clockmaker’s Shop\n“I told her what she *asked* me.”\n## After the tram\nHe set down the screwdriver.\n### The twelfth clock\nShe was **sure** of it.";
+    // See that it is.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), all);
+
+    // Show the symbols.
+    writer.presses("cmd-shift-m");
+    // Save a picture called “15-markdown-showing”.
+    writer.takes_picture("15-markdown-showing");
+    // Write some Markdown there.
+    writer.types(" *Quite* sure.");
+    // Hide the symbols again.
+    writer.presses("cmd-shift-m");
+    // Turn on typewriter mode.
+    writer.presses("cmd-shift-t");
+    // The line is in the middle.
+    writer.line_is_in_the_middle("with headings above it");
+    // Save a picture called “16-markdown-typewriter”.
+    writer.takes_picture("16-markdown-typewriter");
+    // The menu works here as well.
+    writer.presses("cmd-/");
+    // It is there.
+    assert!(writer.sees("format-menu"));
+    // Press Escape.
+    writer.presses("escape");
+    // Turn typewriter mode off.
+    writer.presses("cmd-shift-t");
+
+    // The shortcuts for the story leave the name alone, and the other way round.
+    writer.clicks("scene-name");
+    // Press Cmd-B, which does nothing here.
+    writer.presses("cmd-b");
+    // Press Enter, to go back to the story.
+    writer.presses("enter");
+    // Go home, which saves.
+    writer.presses("cmd-shift-h");
+    // The file has the new words.
+    assert_eq!(
+        // Read it.
+        fs::read_to_string(&scene).unwrap(),
+        // Nothing else has changed.
+        format!("{all} *Quite* sure.")
+    );
+    // Save a picture called “17-home-without-symbols”.
+    writer.takes_picture("17-home-without-symbols");
 }
 
 /// Adds and removes tags, and finds the scenes that have one.

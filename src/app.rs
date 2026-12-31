@@ -8,6 +8,8 @@ use gpui_kit::{prelude::*, *};
 
 // Borrow these from our own files:
 use crate::{
+    // the box for the story, and what its keys do,
+    editor::{self, Bold, FormatMenu, Heading1, Heading2, Heading3, Italic, NormalText},
     // the home page and its “open this project” message,
     home::{HomePage, OpenRequested},
     // the folder picker,
@@ -21,7 +23,12 @@ use crate::{
 };
 
 // Things the writer can ask for from a menu or the keyboard.
-gpui_kit::actions!(zamysel, [Quit, New, OpenFolder, GoHome, TypewriterMode]);
+gpui_kit::actions!(
+    // They all belong to “zamysel”.
+    zamysel,
+    // These are their names.
+    [Quit, New, OpenFolder, GoHome, TypewriterMode, ShowMarkdown]
+);
 
 // Says which keys do what.
 pub fn bind_keys(cx: &mut App) {
@@ -37,11 +44,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-h", GoHome, None),
         // Cmd-Shift-T turns typewriter mode on or off.
         KeyBinding::new("cmd-shift-t", TypewriterMode, None),
+        // Cmd-Shift-M shows or hides the Markdown symbols.
+        KeyBinding::new("cmd-shift-m", ShowMarkdown, None),
     ]);
+    // Give it the keys for writing too.
+    editor::bind_keys(cx);
 }
 
-/// The menus at the top of the screen, with a tick by typewriter mode if it's on.
-pub fn set_menus(typewriter: bool, cx: &mut App) {
+/// The menus at the top of the screen, with a tick by what is on.
+pub fn set_menus(typewriter: bool, markdown: bool, cx: &mut App) {
     // Give the Mac our list of menus:
     cx.set_menus([
         // The Zamysel menu, with Quit.
@@ -55,10 +66,34 @@ pub fn set_menus(typewriter: bool, cx: &mut App) {
             // and Go to Home.
             MenuItem::action("Go to Home", GoHome),
         ]),
+        // The Format menu, with:
+        Menu::new("Format").items([
+            // Bold
+            MenuItem::action("Bold", Bold),
+            // and Italic,
+            MenuItem::action("Italic", Italic),
+            // a line,
+            MenuItem::separator(),
+            // the biggest heading,
+            MenuItem::action("Heading 1", Heading1),
+            // the one under it,
+            MenuItem::action("Heading 2", Heading2),
+            // the smallest,
+            MenuItem::action("Heading 3", Heading3),
+            // and the usual text,
+            MenuItem::action("Normal Text", NormalText),
+            // another line,
+            MenuItem::separator(),
+            // and the small menu with the same choices.
+            MenuItem::action("Format at Cursor", FormatMenu),
+        ]),
         // The View menu, with:
-        Menu::new("View")
-            // Typewriter Mode, ticked while it is on.
-            .items([MenuItem::action("Typewriter Mode", TypewriterMode).checked(typewriter)]),
+        Menu::new("View").items([
+            // Show Markdown, ticked while the symbols are shown,
+            MenuItem::action("Show Markdown", ShowMarkdown).checked(markdown),
+            // and Typewriter Mode, ticked while it is on.
+            MenuItem::action("Typewriter Mode", TypewriterMode).checked(typewriter),
+        ]),
     ]);
 }
 
@@ -156,8 +191,8 @@ impl Zamysel {
         (self.page, self._events) = Self::home(self.library.clone(), notice, window, cx);
         // Take the keyboard back from the old page.
         self.focus.focus(window, cx);
-        // Untick typewriter mode, which only works while writing.
-        set_menus(false, cx);
+        // Untick everything in the View menu, which only works while writing.
+        set_menus(false, false, cx);
         // Ask for this to be drawn again.
         cx.notify();
     }
@@ -200,7 +235,7 @@ impl Zamysel {
                 app.go_home(window, cx)
             });
         // Tick typewriter mode in the menu if it is on here.
-        set_menus(writing.read(cx).typewriter_on(), cx);
+        set_menus(writing.read(cx).typewriter_on(), false, cx);
         // Show the writing page.
         self.page = Page::Writing(writing);
         // Ask for this to be drawn again.
@@ -429,15 +464,33 @@ impl Zamysel {
         self.close_refused(window, cx);
         // Only do this on the writing page.
         if let Page::Writing(writing) = &self.page {
-            // Ask the page to do it, and keep its answer.
-            let on = writing.update(cx, |page, cx| {
+            // Ask the page to do it, and keep its answers.
+            let (typewriter, markdown) = writing.update(cx, |page, cx| {
                 // Switch it.
                 page.toggle_typewriter(window, cx);
-                // Answer whether it is on now.
-                page.typewriter_on()
+                // Answer what is on now.
+                (page.typewriter_on(), page.markdown_on())
             });
-            // Tick or untick it in the menu.
-            set_menus(on, cx);
+            // Tick or untick both in the menu.
+            set_menus(typewriter, markdown, cx);
+        }
+    }
+
+    // Shows or hides the Markdown symbols.
+    fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the window about a folder, if it is open.
+        self.close_refused(window, cx);
+        // Only do this on the writing page.
+        if let Page::Writing(writing) = &self.page {
+            // Ask the page to do it, and keep its answers.
+            let (typewriter, markdown) = writing.update(cx, |page, cx| {
+                // Switch it.
+                page.toggle_markdown(window, cx);
+                // Answer what is on now.
+                (page.typewriter_on(), page.markdown_on())
+            });
+            // Tick or untick both in the menu.
+            set_menus(typewriter, markdown, cx);
         }
     }
 
@@ -502,6 +555,11 @@ impl Render for Zamysel {
                     .on_action(cx.listener(|app, _: &TypewriterMode, window, cx| {
                         // turn it on or off.
                         app.toggle_typewriter(window, cx)
+                    }))
+                    // When the Markdown symbols are asked for,
+                    .on_action(cx.listener(|app, _: &ShowMarkdown, window, cx| {
+                        // show or hide them.
+                        app.toggle_markdown(window, cx)
                     }))
                     // Put the writing page in.
                     .child(writing.clone()),

@@ -8819,10 +8819,12 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "jiff 1.1.1",
+ "markdown",
  "objc2-foundation 0.3.2",
  "serde",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-segmentation",
 ]
 
 [[package]]
