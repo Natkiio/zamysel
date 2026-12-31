@@ -89,12 +89,12 @@ impl Render for Dragged {
                 .gap(px(8.))
                 // Round its corners by 6 points.
                 .rounded(px(6.))
-                // Fill it with the chosen grey.
-                .bg(rgb(SELECTED))
+                // Fill it with the chosen colour.
+                .bg(color(SELECTED))
                 // Give it a soft shadow.
                 .shadow_lg()
-                // Make the text or picture white.
-                .text_color(rgb(TEXT))
+                // Make the text or picture the main text colour.
+                .text_color(color(TEXT))
                 // Make the text 16 points in size.
                 .text_size(px(16.))
                 // Make the text fairly bold.
@@ -523,7 +523,7 @@ impl WritingPage {
                         move |page, _, window, cx| page.start_renaming(rename.clone(), window, cx),
                     )))
                     // A thin line between the two.
-                    .child(div().mx(px(8.)).my(px(3.)).h(px(1.)).bg(rgb(LINE)))
+                    .child(div().mx(px(8.)).my(px(3.)).h(px(1.)).bg(color(LINE)))
                     // The second choice is Move to Trash.
                     .child(menu_row("delete", "Move to Trash").on_click(cx.listener(
                         // It deletes the scene or chapter.
@@ -556,11 +556,11 @@ impl WritingPage {
                 // Round its corners by 8 points.
                 .rounded(px(8.))
                 // Fill it with the panel colour.
-                .bg(rgb(CARD))
+                .bg(color(CARD))
                 // Draw a thin line around it.
                 .border_1()
-                // Make that line the line grey.
-                .border_color(rgb(LINE))
+                // Make that line the line colour.
+                .border_color(color(LINE))
                 // Give it a soft shadow.
                 .shadow_lg()
                 // Say what is in the Trash.
@@ -581,8 +581,8 @@ impl WritingPage {
                         .rounded(px(6.))
                         // Show the hand pointer over it.
                         .cursor_pointer()
-                        // Fill it with the pointed-at grey while the mouse is over it.
-                        .hover(|style| style.bg(rgb(HOVER)))
+                        // Fill it with the pointed-at colour while the mouse is over it.
+                        .hover(|style| style.bg(color(HOVER)))
                         // Make the text fairly bold.
                         .font_weight(FontWeight::SEMIBOLD)
                         // Write “Undo” in it.
@@ -614,8 +614,8 @@ fn menu_row(id: &'static str, label: &'static str) -> impl Clickable {
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the chosen grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(SELECTED)))
+        // Fill it with the chosen colour while the mouse is over it.
+        .hover(|style| style.bg(color(SELECTED)))
         // Write what it does.
         .child(label)
 }

@@ -27,7 +27,24 @@ gpui_kit::actions!(
     // They all belong to “zamysel”.
     zamysel,
     // These are their names.
-    [Quit, New, OpenFolder, GoHome, TypewriterMode, ShowMarkdown]
+    [
+        // Close the app,
+        Quit,
+        // make something new,
+        New,
+        // open a project from any folder,
+        OpenFolder,
+        // go to the home page,
+        GoHome,
+        // switch typewriter mode,
+        TypewriterMode,
+        // show or hide the Markdown symbols,
+        ShowMarkdown,
+        // use the colours of paper,
+        LightMode,
+        // or use the dark ones.
+        DarkMode
+    ]
 );
 
 // Says which keys do what.
@@ -91,8 +108,14 @@ pub fn set_menus(typewriter: bool, markdown: bool, cx: &mut App) {
         Menu::new("View").items([
             // Show Markdown, ticked while the symbols are shown,
             MenuItem::action("Show Markdown", ShowMarkdown).checked(markdown),
-            // and Typewriter Mode, ticked while it is on.
+            // Typewriter Mode, ticked while it is on.
             MenuItem::action("Typewriter Mode", TypewriterMode).checked(typewriter),
+            // a line,
+            MenuItem::separator(),
+            // and the two looks, with a tick by the one that is on.
+            MenuItem::action("Light", LightMode).checked(is_light()),
+            // The other one is dark.
+            MenuItem::action("Dark", DarkMode).checked(!is_light()),
         ]),
     ]);
 }
@@ -135,6 +158,10 @@ enum Page {
 impl Zamysel {
     // Starts the app.
     pub fn new(library: Library, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Use the colours that the writer chose.
+        set_theme(library.light(), cx);
+        // Put up the menus. Only those colours are ticked.
+        set_menus(false, false, cx);
         // Make the home page, and listen to it.
         let (page, events) = Self::home(library.clone(), None, window, cx);
         // Make something that can hold the keyboard.
@@ -405,8 +432,8 @@ impl Zamysel {
                         .mb(px(24.))
                         // Make each line 1.45 times as tall as its letters.
                         .line_height(relative(1.45))
-                        // Make the text or picture soft white.
-                        .text_color(rgb(TEXT_SOFT))
+                        // Make the text or picture the softer text colour.
+                        .text_color(color(TEXT_SOFT))
                         // Write what went wrong.
                         .child(refused.problem.clone()),
                 )
@@ -476,6 +503,43 @@ impl Zamysel {
         }
     }
 
+    // Switches to light or dark mode, and remembers it.
+    fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
+        // Change all the colours.
+        set_theme(light, cx);
+        // Save the choice. If that fails, it only lasts until the app closes:
+        let problem = self.library.set_light(light).err();
+        // What is ticked in the menu depends on the page:
+        let (typewriter, markdown) = match &self.page {
+            // nothing on the home page,
+            Page::Home(home) => home.update(cx, |page, cx| {
+                // If saving failed:
+                if problem.is_some() {
+                    // Show the writer what went wrong.
+                    page.notice = problem;
+                    // Ask for this to be drawn again.
+                    cx.notify();
+                }
+                // Answer that nothing is on.
+                (false, false)
+            }),
+            // and while writing:
+            Page::Writing(writing) => writing.update(cx, |page, cx| {
+                // If saving failed:
+                if problem.is_some() {
+                    // Show the writer what went wrong.
+                    page.notice = problem;
+                    // Ask for this to be drawn again.
+                    cx.notify();
+                }
+                // Answer what is on.
+                (page.typewriter_on(), page.markdown_on())
+            }),
+        };
+        // Tick the right things.
+        set_menus(typewriter, markdown, cx);
+    }
+
     // Shows or hides the Markdown symbols.
     fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Close the window about a folder, if it is open.
@@ -524,9 +588,9 @@ impl Render for Zamysel {
             // Fill all the space there is.
             .size_full()
             // Fill it with the page colour.
-            .bg(rgb(BACKGROUND))
-            // Make the text or picture white.
-            .text_color(rgb(TEXT))
+            .bg(color(BACKGROUND))
+            // Make the text or picture the main text colour.
+            .text_color(color(TEXT))
             // Make the text 16 points in size.
             .text_size(px(16.))
             // Let it hold the keyboard.
@@ -537,6 +601,10 @@ impl Render for Zamysel {
             .on_action(cx.listener(|app, _: &OpenFolder, window, cx| app.choose_folder(window, cx)))
             // When Go to Home is asked for, go home.
             .on_action(cx.listener(|app, _: &GoHome, window, cx| app.go_home(window, cx)))
+            // When Light is asked for, use the colours of paper.
+            .on_action(cx.listener(|app, _: &LightMode, _, cx| app.set_light(true, cx)))
+            // When Dark is asked for, use the dark ones.
+            .on_action(cx.listener(|app, _: &DarkMode, _, cx| app.set_light(false, cx)))
             // When Quit is asked for:
             .on_action(cx.listener(|app, _: &Quit, window, cx| {
                 // If the words are safe,

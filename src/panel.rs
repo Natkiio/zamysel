@@ -392,13 +392,13 @@ impl ScenePanel {
                     // Round its ends completely.
                     .rounded_full()
                     // Cover the letters behind it with the tag's own colour.
-                    .bg(rgb(back))
+                    .bg(color(back))
                     // Don't show it,
                     .opacity(0.)
                     // until the mouse is over the tag.
                     .group_hover("tag", |style| style.opacity(1.))
                     // Draw the × itself.
-                    .child(icon("icons/x.svg").size(px(14.)).text_color(rgb(front)))
+                    .child(icon("icons/x.svg").size(px(14.)).text_color(color(front)))
                     // When the × is clicked:
                     .on_click(cx.listener(move |panel, _, _, cx| {
                         // Let nothing else react to this.
@@ -435,7 +435,7 @@ impl ScenePanel {
             // Make the row.
             tag_row(("suggestion", i), label, scenes)
                 // If it is picked out, fill it with grey.
-                .when(chosen, |row| row.bg(rgb(SELECTED)))
+                .when(chosen, |row| row.bg(color(SELECTED)))
                 // Keep the keyboard in the box, or it would close first.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 // Clicking it adds the tag.
@@ -458,11 +458,11 @@ impl ScenePanel {
                 // Round its ends completely.
                 .rounded_full()
                 // Fill it with the page colour.
-                .bg(rgb(BACKGROUND))
+                .bg(color(BACKGROUND))
                 // Draw a thin line around it.
                 .border_1()
-                // Make that line quiet grey.
-                .border_color(rgb(TEXT_MUTED))
+                // Make that line the quiet colour.
+                .border_color(color(TEXT_MUTED))
                 // Look at each key before the box gets it:
                 .capture_key_down(cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
                     // If the box is closed,
@@ -596,8 +596,8 @@ impl Render for ScenePanel {
                     .pb(px(6.))
                     // Draw a thin line under it.
                     .border_b_1()
-                    // Make that line the line grey.
-                    .border_color(rgb(LINE))
+                    // Make that line the line colour.
+                    .border_color(color(LINE))
                     // Make the text 18 points in size.
                     .text_size(px(18.))
                     // Make the text bold.
@@ -685,8 +685,8 @@ fn section(title: &'static str) -> Div {
         .pt(px(12.))
         // Draw a thin line above it.
         .border_t_1()
-        // Make that line the line grey.
-        .border_color(rgb(LINE))
+        // Make that line the line colour.
+        .border_color(color(LINE))
         // Lay its contents out in a line.
         .flex()
         // Line them up along the middle.
@@ -713,8 +713,8 @@ fn add_button(id: &'static str) -> impl Clickable {
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
         // Put the “plus” picture in it.
         .child(icon("icons/plus.svg"))
 }
@@ -740,8 +740,8 @@ fn field_box(id: impl Into<ElementId>, field: &Field, label: &'static str) -> im
         .mt(px(2.))
         // Round its corners by 6 points.
         .rounded(px(6.))
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
         // Put this inside it:
         .child(
             // The box's text.
@@ -758,7 +758,7 @@ fn field_box(id: impl Into<ElementId>, field: &Field, label: &'static str) -> im
                 .text_size(px(15.))
                 // Make each line 1.4 times as tall as its letters.
                 .line_height(relative(1.4))
-                // Make the text or picture soft white.
-                .text_color(rgb(TEXT_SOFT)),
+                // Make the text or picture the softer text colour.
+                .text_color(color(TEXT_SOFT)),
         )
 }

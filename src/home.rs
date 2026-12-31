@@ -34,7 +34,7 @@ pub struct HomePage {
     /// The New project window, while it's open.
     naming: Option<Naming>,
     // A message to show, if there is one.
-    notice: Option<String>,
+    pub(crate) notice: Option<String>,
     // Keeps us listening for the writer coming back to the window.
     _events: Subscription,
 }
@@ -215,15 +215,19 @@ impl HomePage {
             // Stack them from top to bottom.
             .flex_col()
             // Leave 28 points inside it, on the left and right.
-            .px(px(28.))
+            .px(px(27.))
             // Leave 22 points inside it, above and below.
             .py(px(22.))
             // Leave 32 points of space below it.
             .mb(px(32.))
             // Round its corners by 10 points.
             .rounded(px(10.))
-            // Fill it with the panel colour.
-            .bg(rgb(CARD))
+            // Fill it with its own colour,
+            .bg(color(PROJECT))
+            // with a thin line around it
+            .border_1()
+            // that can only be seen on paper.
+            .border_color(color(PROJECT_LINE))
             // Put this inside it:
             .child(
                 // Start a box.
@@ -238,7 +242,7 @@ impl HomePage {
                     .child(project.title.clone()),
             )
             // Under it, write where the writer stopped, in grey.
-            .child(div().truncate().text_color(rgb(TEXT_MUTED)).child(place))
+            .child(div().truncate().text_color(color(TEXT_MUTED)).child(place))
             // Put this inside it:
             .child(
                 // Start a box.
@@ -251,8 +255,8 @@ impl HomePage {
                     .line_clamp(2)
                     // Make the text 19 points in size.
                     .text_size(px(19.))
-                    // Make the text or picture soft white.
-                    .text_color(rgb(TEXT_SOFT))
+                    // Make the text or picture the softer text colour.
+                    .text_color(color(TEXT_SOFT))
                     // Write the last line in it.
                     .child(last_line.to_string()),
             )
@@ -272,8 +276,8 @@ impl HomePage {
                         div()
                             // Make the text 14 points in size.
                             .text_size(px(14.))
-                            // Make the text or picture quiet grey.
-                            .text_color(rgb(TEXT_MUTED))
+                            // Make the text or picture the quiet colour.
+                            .text_color(color(TEXT_MUTED))
                             // Write how many words the project has.
                             .child(project.words_label()),
                     )
@@ -301,8 +305,8 @@ impl HomePage {
             .mb(px(12.))
             // Draw a thin line under it.
             .border_b_1()
-            // Make that line the line grey.
-            .border_color(rgb(LINE))
+            // Make that line the line colour.
+            .border_color(color(LINE))
             // Put this inside it:
             .child(
                 // Start a box.
@@ -311,8 +315,8 @@ impl HomePage {
                     .mb(px(6.))
                     // Make the text 14 points in size.
                     .text_size(px(14.))
-                    // Make the text or picture quiet grey.
-                    .text_color(rgb(TEXT_MUTED))
+                    // Make the text or picture the quiet colour.
+                    .text_color(color(TEXT_MUTED))
                     // Write “Other projects” in it.
                     .child("Other projects"),
             )
@@ -337,8 +341,8 @@ impl HomePage {
                     .child(
                         // A grey book picture first,
                         icon("icons/book.svg")
-                            // in quiet grey,
-                            .text_color(rgb(TEXT_MUTED))
+                            // in the quiet colour,
+                            .text_color(color(TEXT_MUTED))
                             // faded if it can't be found.
                             .opacity(strength),
                     )
@@ -369,8 +373,8 @@ impl HomePage {
                             .truncate()
                             // Make the text 14 points in size.
                             .text_size(px(14.))
-                            // Make the text or picture quiet grey.
-                            .text_color(rgb(TEXT_MUTED))
+                            // Make the text or picture the quiet colour.
+                            .text_color(color(TEXT_MUTED))
                             // Fade it if it can't be found.
                             .opacity(strength)
                             // Write where the project is kept, if it isn't in the usual place.
@@ -384,8 +388,8 @@ impl HomePage {
                             .flex_none()
                             // Make the text 14 points in size.
                             .text_size(px(14.))
-                            // Make the text or picture quiet grey.
-                            .text_color(rgb(TEXT_MUTED))
+                            // Make the text or picture the quiet colour.
+                            .text_color(color(TEXT_MUTED))
                             // Write when it was last opened, or that it is gone.
                             .child(when),
                     )
@@ -403,8 +407,8 @@ impl HomePage {
                                 .p(px(3.))
                                 // Round its corners by 5 points.
                                 .rounded(px(5.))
-                                // Fill it with the chosen grey while the mouse is over it.
-                                .hover(|style| style.bg(rgb(SELECTED)))
+                                // Fill it with the chosen colour while the mouse is over it.
+                                .hover(|style| style.bg(color(SELECTED)))
                                 // Tell screen readers it is “Take off the list”.
                                 .aria_label("Take off the list")
                                 // Draw the × itself.
@@ -468,7 +472,7 @@ impl HomePage {
                         // Round its corners by 8 points.
                         .rounded(px(8.))
                         // Fill it with the page colour.
-                        .bg(rgb(BACKGROUND))
+                        .bg(color(BACKGROUND))
                         // Put this inside it:
                         .child(
                             // Draw the box for the name.
@@ -494,7 +498,7 @@ impl HomePage {
                         // Make the text 14 points in size.
                         .text_size(px(14.))
                         // Give the line under it the colour we chose.
-                        .text_color(rgb(hint_colour))
+                        .text_color(color(hint_colour))
                         // Write that line.
                         .child(hint),
                 )
@@ -678,6 +682,6 @@ fn row(id: impl Into<ElementId>) -> impl Clickable {
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
 }

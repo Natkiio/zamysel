@@ -175,8 +175,8 @@ fn scene_name(name: &Entity<gpui_kit::component::input::InputState>) -> impl Int
                 .h(px(52.))
                 // Centre the text.
                 .text_center()
-                // Make the text or picture the faded grey.
-                .text_color(rgb(FADED))
+                // Make the text or picture the faded colour.
+                .text_color(color(FADED))
                 // Make the text 40 points in size.
                 .text_size(px(40.))
                 // Make each line 52 points tall.

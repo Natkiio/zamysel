@@ -1028,7 +1028,7 @@ impl WritingPage {
             // Stack them from top to bottom.
             .flex_col()
             // Fill it with the panel colour.
-            .bg(rgb(CARD))
+            .bg(color(CARD))
             // Put this inside it:
             .child(
                 // Start a box.
@@ -1047,8 +1047,8 @@ impl WritingPage {
                     .gap(px(10.))
                     // Draw a thin line under it.
                     .border_b_1()
-                    // Make that line the line grey.
-                    .border_color(rgb(LINE))
+                    // Make that line the line colour.
+                    .border_color(color(LINE))
                     // Put the “files” picture in it.
                     .child(icon("icons/files.svg"))
                     // Put this inside it:
@@ -1083,9 +1083,9 @@ impl WritingPage {
                                 // Show the hand pointer over it.
                                 .cursor_pointer()
                                 // Fill it with grey while the list of tags is open.
-                                .when(self.listing_tags, |button| button.bg(rgb(SELECTED)))
-                                // Fill it with the pointed-at grey while the mouse is over it.
-                                .hover(|style| style.bg(rgb(HOVER)))
+                                .when(self.listing_tags, |button| button.bg(color(SELECTED)))
+                                // Fill it with the pointed-at colour while the mouse is over it.
+                                .hover(|style| style.bg(color(HOVER)))
                                 // Put a tag picture in it.
                                 .child(icon("icons/tag.svg").size(px(20.)))
                                 // When it is clicked:
@@ -1115,8 +1115,8 @@ impl WritingPage {
                             .rounded(px(6.))
                             // Show the hand pointer over it.
                             .cursor_pointer()
-                            // Fill it with the pointed-at grey while the mouse is over it.
-                            .hover(|style| style.bg(rgb(HOVER)))
+                            // Fill it with the pointed-at colour while the mouse is over it.
+                            .hover(|style| style.bg(color(HOVER)))
                             // Put the “plus” picture in it.
                             .child(icon("icons/plus.svg"))
                             // When the + is clicked,
@@ -1140,16 +1140,16 @@ impl WritingPage {
                     .mb(px(8.))
                     // Leave 8 points between them.
                     .gap(px(8.))
-                    // Make the text or picture quiet grey.
-                    .text_color(rgb(TEXT_MUTED))
+                    // Make the text or picture the quiet colour.
+                    .text_color(color(TEXT_MUTED))
                     // Put this inside it:
                     .child(
                         // A small +,
                         icon("icons/plus.svg")
                             // Make it 18 points wide and tall.
                             .size(px(18.))
-                            // Make the text or picture quiet grey.
-                            .text_color(rgb(TEXT_MUTED)),
+                            // Make the text or picture the quiet colour.
+                            .text_color(color(TEXT_MUTED)),
                     )
                     // Write “New chapter” in it.
                     .child("New chapter")
@@ -1203,7 +1203,7 @@ impl WritingPage {
                                 // Make it 13 points wide and tall.
                                 .size(px(13.))
                                 // Make the text or picture the page colour.
-                                .text_color(rgb(BACKGROUND)),
+                                .text_color(color(BACKGROUND)),
                         )
                         // When it is clicked,
                         .on_click(
@@ -1219,8 +1219,8 @@ impl WritingPage {
                         .flex_none()
                         // Make the text 14 points in size.
                         .text_size(px(14.))
-                        // Make the text or picture quiet grey.
-                        .text_color(rgb(TEXT_MUTED))
+                        // Make the text or picture the quiet colour.
+                        .text_color(color(TEXT_MUTED))
                         // Write how many scenes there are.
                         .child(format!("{count} {scenes}")),
                 ),
@@ -1243,7 +1243,7 @@ impl WritingPage {
             // Write the tag and how many scenes have it.
             tag_row(("all-tags", i), tag.clone(), Some(count))
                 // If it is chosen, fill it with grey.
-                .when(on, |row| row.bg(rgb(SELECTED)))
+                .when(on, |row| row.bg(color(SELECTED)))
                 // Clicking it shows its scenes.
                 .on_click(cx.listener(move |page, _, window, cx| page.show_tag(&tag, window, cx)))
         });
@@ -1354,7 +1354,10 @@ impl WritingPage {
             // Leave 6 points between them.
             .gap(px(6.))
             // If a scene would land here, or its menu is open, fill it with grey.
-            .when(lands_here || self.has_menu(&item), |row| row.bg(rgb(HOVER)))
+            .when(lands_here || self.has_menu(&item), |row| {
+                // with the pointed-at colour.
+                row.bg(color(HOVER))
+            })
             // When something is dragged,
             .on_drag_move(
                 // look at where it is:
@@ -1385,7 +1388,7 @@ impl WritingPage {
                 )
             })
             // Put the arrow first, in grey.
-            .child(icon(arrow).size(px(20.)).text_color(rgb(TEXT_MUTED)))
+            .child(icon(arrow).size(px(20.)).text_color(color(TEXT_MUTED)))
             // Put this inside it:
             .child(
                 // Then the name, or the box to change it.
@@ -1401,8 +1404,8 @@ impl WritingPage {
                     div()
                         // Make the text 14 points in size.
                         .text_size(px(14.))
-                        // Make the text or picture quiet grey.
-                        .text_color(rgb(TEXT_MUTED))
+                        // Make the text or picture the quiet colour.
+                        .text_color(color(TEXT_MUTED))
                         // Write it with commas.
                         .child(with_commas(words as u32)),
                 )
@@ -1451,11 +1454,11 @@ impl WritingPage {
                 // Round its corners by 6 points.
                 .rounded(px(6.))
                 // Fill it with the page colour.
-                .bg(rgb(BACKGROUND))
+                .bg(color(BACKGROUND))
                 // Draw a thin line around it.
                 .border_1()
-                // Make that line quiet grey.
-                .border_color(rgb(TEXT_MUTED))
+                // Make that line the quiet colour.
+                .border_color(color(TEXT_MUTED))
                 // Put this inside it:
                 .child(
                     // put the box in,
@@ -1522,7 +1525,7 @@ impl WritingPage {
         let is_renaming = matches!(&self.managing.renaming, Some(r) if r.item == item);
         // See if this is the open scene.
         let open = index == self.current;
-        // The open one is white, and the others are grey.
+        // The open one stands out, and the others are quiet.
         let colour = if open { TEXT } else { TEXT_MUTED };
         // Start the row, named after its number.
         sidebar_row(("scene", index))
@@ -1531,7 +1534,7 @@ impl WritingPage {
             // While it is being dragged, fade it.
             .when(is_dragged, |row| row.opacity(0.4))
             // While its menu is open, fill it with grey.
-            .when(self.has_menu(&item) && !open, |row| row.bg(rgb(HOVER)))
+            .when(self.has_menu(&item) && !open, |row| row.bg(color(HOVER)))
             // Draw the landing line above it if needed.
             .when(line_above, |row| row.child(landing_line().top(px(-3.))))
             // Draw the landing line below it if needed.
@@ -1576,11 +1579,11 @@ impl WritingPage {
             // Leave 10 points between them.
             .gap(px(10.))
             // Use the colour we chose.
-            .text_color(rgb(colour))
+            .text_color(color(colour))
             // If it is the open scene:
             .when(open, |row| {
                 // Fill it with grey, and make its name bold.
-                row.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+                row.bg(color(SELECTED)).font_weight(FontWeight::SEMIBOLD)
             })
             // Put this inside it:
             .child(
@@ -1589,7 +1592,7 @@ impl WritingPage {
                     // Make it 20 points wide and tall.
                     .size(px(20.))
                     // in the same colour.
-                    .text_color(rgb(colour)),
+                    .text_color(color(colour)),
             )
             // Then the name, or the box to change it.
             .child(self.row_name(&item, scene.name().to_string()))
@@ -1631,8 +1634,8 @@ impl WritingPage {
                     .pt(px(18.))
                     // Leave 12 points of space below it.
                     .mb(px(12.))
-                    // Make the text or picture quiet grey.
-                    .text_color(rgb(TEXT_MUTED))
+                    // Make the text or picture the quiet colour.
+                    .text_color(color(TEXT_MUTED))
                     // Write the chapter at the top.
                     .child(chapter),
             )
@@ -1742,7 +1745,7 @@ impl Render for WritingPage {
                     // Make the text 14 points in size.
                     .text_size(px(14.))
                     // Fade it in typewriter mode.
-                    .text_color(rgb(if typewriter { FADED } else { TEXT_MUTED }))
+                    .text_color(color(if typewriter { FADED } else { TEXT_MUTED }))
                     // Write the project's title.
                     .child(self.project.title().to_string())
                     // Unless typewriter mode is on:
@@ -1767,8 +1770,8 @@ impl Render for WritingPage {
                                 .rounded(px(6.))
                                 // Show the hand pointer over it.
                                 .cursor_pointer()
-                                // Fill it with the pointed-at grey while the mouse is over it.
-                                .hover(|style| style.bg(rgb(HOVER)))
+                                // Fill it with the pointed-at colour while the mouse is over it.
+                                .hover(|style| style.bg(color(HOVER)))
                                 // A small house,
                                 .child(icon("icons/house.svg").size(px(18.)))
                                 // which goes to the home page when it is clicked.
@@ -1794,8 +1797,8 @@ impl Render for WritingPage {
                                 .rounded(px(6.))
                                 // Show the hand pointer over it.
                                 .cursor_pointer()
-                                // Fill it with the pointed-at grey while the mouse is over it.
-                                .hover(|style| style.bg(rgb(HOVER)))
+                                // Fill it with the pointed-at colour while the mouse is over it.
+                                .hover(|style| style.bg(color(HOVER)))
                                 // Put the “panel-right” picture in it.
                                 .child(icon("icons/panel-right.svg"))
                                 // When the other one is clicked,
@@ -1847,7 +1850,7 @@ impl Render for WritingPage {
                                 // Stack them from top to bottom.
                                 .flex_col()
                                 // Fill it with the panel colour.
-                                .bg(rgb(CARD))
+                                .bg(color(CARD))
                                 // The panel for the scene, with all the free space.
                                 .child(div().flex_1().min_h_0().child(self.scene.panel.clone()))
                                 // The stats and goals under it.
@@ -1938,8 +1941,8 @@ fn landing_line() -> Div {
         .h(px(2.))
         // Round its corners by 1 point.
         .rounded(px(1.))
-        // Fill it with white.
-        .bg(rgb(TEXT))
+        // Fill it with the main text colour.
+        .bg(color(TEXT))
 }
 
 // Makes a row for the scene list.
@@ -1964,6 +1967,6 @@ fn sidebar_row(id: impl Into<ElementId>) -> impl Clickable {
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
 }

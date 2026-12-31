@@ -9,11 +9,11 @@ use gpui_kit::{test::TestWindowExt, *};
 // Borrow these from our own app:
 use zamysel::{
     // the app and its keys,
-    app::{Zamysel, bind_keys},
+    app::{DarkMode, LightMode, Zamysel, bind_keys},
     // the library, which finds the projects,
     store::Library,
     // the pictures and the colours.
-    style::{Icons, set_theme},
+    style::Icons,
 };
 
 // Someone who uses the app, for the test.
@@ -41,8 +41,6 @@ impl Writer {
         cx.update(|cx| {
             // Get the toolkit's ready-made pieces ready.
             gpui_kit::init(cx);
-            // Use our colours.
-            set_theme(cx);
             // Turn on the shortcuts.
             bind_keys(cx);
         });
@@ -143,6 +141,16 @@ impl Writer {
         self.acts(|window, _| found = window.try_find(id).is_some());
         // Answer.
         found
+    }
+
+    /// Whether the page is dark, going by its top left corner.
+    fn page_is_dark(&mut self) -> bool {
+        // Draw the page.
+        self.acts(|_, _| {});
+        // Take a picture of it.
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // Look at one dot, away from everything else.
+        picture.get_pixel(4, 4).0[0] < 100
     }
 
     /// The first and last rows of bright text, in points from the top.
@@ -617,6 +625,8 @@ fn main() {
     writes_in_typewriter_mode();
     // Then bold, italics and headings.
     writes_markdown();
+    // Then light mode.
+    writes_on_paper();
     // Then tags.
     tags_scenes();
     // Then projects from other folders.
@@ -1155,6 +1165,84 @@ fn writes_markdown() {
     );
     // Save a picture called “17-home-without-symbols”.
     writer.takes_picture("17-home-without-symbols");
+}
+
+/// Switches to light mode and back, on both pages, and sees that it is remembered.
+fn writes_on_paper() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // It starts dark, with a bright cursor and words.
+    assert!(writer.page_is_dark());
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Novel Title”.
+    writer.types("Novel Title");
+    // Choose Light from the View menu while the window for the name is open.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(LightMode), cx));
+    // The page is light now.
+    assert!(!writer.page_is_dark());
+    // Save a picture called “20-light-new-project”.
+    writer.takes_picture("20-light-new-project");
+    // Press Enter.
+    writer.presses("enter");
+    // Make a heading.
+    writer.presses("cmd-1");
+    // Write it.
+    writer.types("The Clockmaker’s Shop");
+    // Press Enter.
+    writer.presses("enter");
+    // Write some words.
+    writer.types("“I told her what she *asked* me.” She was **sure** of it.");
+    // Press Enter.
+    writer.presses("enter");
+    // Write another line.
+    writer.types("He set down the screwdriver. ");
+    // Open the format menu.
+    writer.presses("cmd-/");
+    // Save a picture called “21-light-format-menu”.
+    writer.takes_picture("21-light-format-menu");
+    // Close it.
+    writer.presses("escape");
+    // Click “add-tag”.
+    writer.clicks("add-tag");
+    // Type “Anna”.
+    writer.types("Anna");
+    // Press Enter.
+    writer.presses("enter");
+    // Press Escape, to go back to the story.
+    writer.presses("escape");
+    // Select the last line.
+    writer.presses("cmd-shift-left");
+    // Right-click the scene.
+    writer.right_clicks(("scene", 0usize));
+    // Save a picture called “22-light-writing”.
+    writer.takes_picture("22-light-writing");
+    // Close the menu.
+    writer.presses("escape");
+    // Press Cmd-Down, so that nothing is selected.
+    writer.presses("cmd-down");
+    // Press Cmd-Shift-T, for typewriter mode.
+    writer.presses("cmd-shift-t");
+    // Save a picture called “23-light-typewriter”.
+    writer.takes_picture("23-light-typewriter");
+    // Choose Dark, with the story already drawn in light colours.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(DarkMode), cx));
+    // The line being written is bright again.
+    writer.line_is_in_the_middle("back in dark mode");
+    // Choose Light once more.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(LightMode), cx));
+    // Go home.
+    writer.presses("cmd-shift-h");
+    // Save a picture called “24-light-home”.
+    writer.takes_picture("24-light-home");
+    // Open Zamysel again.
+    let mut writer = Writer::opens_zamysel(&library);
+    // It is still light.
+    assert!(!writer.page_is_dark());
 }
 
 /// Adds and removes tags, and finds the scenes that have one.

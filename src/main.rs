@@ -3,11 +3,11 @@ use gpui_kit::*;
 // Borrow these from our own files:
 use zamysel::{
     // the app, its keys and its menus,
-    app::{Zamysel, bind_keys, set_menus},
+    app::{Zamysel, bind_keys},
     // the library, which finds the projects,
     store::Library,
     // the pictures and the colours.
-    style::{Icons, set_theme},
+    style::Icons,
 };
 
 // The app starts here.
@@ -16,13 +16,8 @@ fn main() {
     gpui_kit::application().with_assets(Icons).run(|cx| {
         // Get its ready-made pieces ready.
         gpui_kit::init(cx);
-        // Use our colours.
-        set_theme(cx);
-
         // Turn on the shortcuts.
         bind_keys(cx);
-        // Put up the menus, with nothing ticked.
-        set_menus(false, false, cx);
         // When a window is closed:
         cx.on_window_closed(|cx, _| {
             // If it was the last one,
