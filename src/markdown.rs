@@ -515,8 +515,21 @@ pub fn write(letters: &[(char, Look)], level: u8, escape: bool, underscore: bool
                 on.push(symbol);
             }
         }
+        // See if there are only spaces before it, where # would make a heading.
+        let first = letters[..i]
+            // Go through them,
+            .iter()
+            // and check that each is a space.
+            .all(|(letter, _)| letter.is_whitespace());
+        // See if there are only signs and spaces from here on, which headings leave out.
+        let last = || {
+            // Go through the rest of the letters.
+            let mut rest = letters[i..].iter();
+            // They are all signs or spaces.
+            rest.all(|(letter, _)| *letter == '#' || letter.is_whitespace())
+        };
         // If the letter could be read as a symbol:
-        if escape && (matches!(letter, '*' | '_' | '\\') || (*letter == '#' && i == 0)) {
+        if escape && (matches!(letter, '*' | '_' | '\\') || (*letter == '#' && (first || last()))) {
             // Put a backslash before it.
             text.push('\\');
         }

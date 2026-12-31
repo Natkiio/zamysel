@@ -77,6 +77,14 @@ pub const BUTTON: Shade = Shade(0xe6e6e8, 0x393731);
 pub const BUTTON_HOVER: Shade = Shade(0xffffff, 0x24221e);
 /// The filled part of a goal's bar.
 pub const BAR: Shade = Shade(0xd5d6d8, 0x726143);
+/// Words that were found.
+pub const FOUND: Shade = Shade(0x665a2e, 0xf8e9a8);
+/// The one of them that the writer is at.
+pub const FOUND_HERE: Shade = Shade(0xe0a83a, 0xf0b94a);
+/// The letters on top of that, which is bright in both looks.
+pub const ON_FOUND: Shade = Shade(0x2e2f31, 0x393731);
+/// The line around a small box that is being typed in.
+pub const TYPING: Shade = Shade(0xaeafaf, 0x726143);
 // For when something is wrong.
 pub const WARNING: Shade = Shade(0xf0c674, 0x8a5a00);
 

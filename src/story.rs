@@ -759,6 +759,195 @@ impl Story {
         self.settle();
     }
 
+    /// Puts other words in place of some parts of the scene, all in one change.
+    /// The parts are in order, and each is inside one line. The cursor goes
+    /// after the part with this number.
+    pub fn replace_parts(&mut self, parts: &[Range<Spot>], new: &str, cursor: usize) {
+        // Find the part that the cursor goes after, or stop if there is none.
+        let Some(here) = parts.get(cursor).cloned() else {
+            // There is nothing to do.
+            return;
+        };
+        // The parts before it on its line move it along:
+        let moved = parts[..cursor]
+            // go through them one at a time,
+            .iter()
+            // take the ones on the same line,
+            .filter(|part| part.start.line == here.start.line)
+            // and count how much longer or shorter each makes the line.
+            .fold(here.start.at, |at, part| {
+                // Add the new words, and take off the old ones.
+                at + new.len() - (part.end.at - part.start.at)
+            });
+        // End the last change, so that this one is undone separately.
+        self.settle();
+        // The first paragraph that changes starts here.
+        let (first, _) = self.around(parts[0].start.line, parts[0].start.line);
+        // Take its first letter's place.
+        let from = self.lines[first].start;
+        // Everything before this place is done.
+        let mut done = from;
+        // Start with no text,
+        let mut text = String::new();
+        // and all of the parts still to do.
+        let mut left = parts;
+        // While there are any:
+        while let Some(part) = left.first() {
+            // Find the paragraph around it.
+            let (first, last) = self.around(part.start.line, part.start.line);
+            // Count the parts in the same paragraph.
+            let count = left.partition_point(|part| part.start.line <= last);
+            // Keep what is between this paragraph and the one before.
+            text += &self.text[done..self.lines[first].start];
+            // Add the paragraph with the new words in it.
+            text += &self
+                // They look like what they replace,
+                .with_parts(&left[..count], new, first, last, true)
+                // or, if Markdown can't write that, like ordinary words.
+                .or_else(|| self.with_parts(&left[..count], new, first, last, false))
+                // If that can't be written either, the words are simply swapped.
+                .unwrap_or_else(|| self.swapped(&left[..count], new, first, last));
+            // It is done,
+            done = self.lines[last].end();
+            // so go on with the rest.
+            left = &left[count..];
+        }
+        // Make it one change.
+        self.edit(from..done, text, from, false);
+        // Put the cursor after the new words.
+        self.go_to(
+            // On its line,
+            Spot {
+                // after what was put in,
+                at: (moved + new.len()).min(self.lines[here.start.line].body.shown.len()),
+                // which is still the same line.
+                line: here.start.line,
+            },
+            // Select nothing.
+            false,
+        );
+        // Remember that, for redo.
+        self.remember_selection();
+    }
+
+    // Swaps some parts of a paragraph without checking how it looks after.
+    fn swapped(&self, parts: &[Range<Spot>], new: &str, first: usize, last: usize) -> String {
+        // Copy the paragraph as it is saved.
+        let mut text = self.text[self.lines[first].start..self.lines[last].end()].to_string();
+        // Go through the parts from the end, so that the others stay in place:
+        for part in parts.iter().rev() {
+            // Find the line,
+            let line = &self.lines[part.start.line];
+            // and where it starts in the paragraph.
+            let start = line.start - self.lines[first].start;
+            // Leave symbols before the words alone.
+            let look = line.body.look_at(line.body.to_source(part.start.at) + 1);
+            // Find the place of the words,
+            let from = line.body.to_source_with(part.start.at, look);
+            // up to their end,
+            let to = line.body.to_source(part.end.at).max(from);
+            // and swap them.
+            text.replace_range(start + from..start + to, new);
+        }
+        // Hand it back.
+        text
+    }
+
+    // Writes a paragraph again with new words in place of some parts of it.
+    // With `same`, they look like what they replace. None if it can't be written.
+    fn with_parts(
+        // The story as it is now,
+        &self,
+        // the parts to replace,
+        parts: &[Range<Spot>],
+        // what to put there,
+        new: &str,
+        // the paragraph's first line,
+        first: usize,
+        // its last line,
+        last: usize,
+        // and whether to keep the look.
+        same: bool,
+        // It gives back the paragraph, or nothing.
+    ) -> Option<String> {
+        // Take the paragraph's letters, with their looks,
+        let mut wanted = self.rich(first, last);
+        // and its lines as they are saved.
+        let mut lines: Vec<String> = self.lines[first..=last]
+            // Go through them one at a time,
+            .iter()
+            // and copy each.
+            .map(|line| self.text[line.start..line.end()].to_string())
+            // Gather them.
+            .collect();
+        // Go through the parts from the end, so that the others stay in place:
+        for part in parts.iter().rev() {
+            // Find its line,
+            let n = part.start.line - first;
+            // and what is on it.
+            let body = &self.lines[part.start.line].body;
+            // Counts the letters before a place.
+            let count = |at: usize| body.shown[..at].chars().count();
+            // See which letters go.
+            let old = count(part.start.at)..count(part.end.at);
+            // The new words look like the first letter they replace.
+            let was = wanted[n].1[old.start].1;
+            // or like ordinary ones, if we were asked for that.
+            let look = if same { was } else { Look::default() };
+            // Find where that is in the saved line,
+            let start = body.to_source_with(part.start.at, was);
+            // up to the last letter.
+            let end = body.to_source(part.end.at).max(start);
+            // Put the new words in the saved line,
+            lines[n].replace_range(start..end, new);
+            // and in the letters we want to see.
+            let letters = new.chars().map(|letter| (letter, look));
+            // The old ones go.
+            wanted[n].1.splice(old, letters);
+        }
+        // This is the simplest way of writing it.
+        let plain = lines.join("\n");
+        // If the symbols are shown, or this looks right:
+        if self.symbols || shows(&plain, &wanted) {
+            // Use it.
+            return Some(plain);
+        }
+        // Otherwise go through the lines that changed:
+        for n in parts.iter().map(|part| part.start.line - first) {
+            // See how this one should look.
+            let line = &wanted[n..=n];
+            // If it already does:
+            if shows(&lines[n], line) {
+                // Leave it.
+                continue;
+            }
+            // If not, try to write it in each of these ways:
+            let better = [(false, false), (false, true), (true, false), (true, true)]
+                // one at a time,
+                .into_iter()
+                // with and without extra signs,
+                .map(|(escape, underscore)| write(&line[0].1, line[0].0, escape, underscore))
+                // until one looks right.
+                .find(|text| shows(text, line));
+            // If one does:
+            if let Some(better) = better {
+                // Use that.
+                lines[n] = better;
+            }
+        }
+        // Put the lines together.
+        let text = lines.join("\n");
+        // If that looks right:
+        if shows(&text, &wanted) {
+            // Use it.
+            return Some(text);
+        }
+        // Lines can share a symbol, so the last try is to write them all again.
+        let changed = parts[0].start.line..=parts[parts.len() - 1].start.line;
+        // Hand back what works, if anything does.
+        self.best(&wanted, first, changed, None)
+    }
+
     /// Takes back the last change. False if there is nothing to take back.
     pub fn undo(&mut self) -> bool {
         // Take the last change, or stop if there isn't one.
@@ -1726,5 +1915,173 @@ mod tests {
         while story.undo() {}
         // which brings back the file as it was.
         assert_eq!(story.text(), text);
+    }
+
+    // Finds words in a story and replaces them all.
+    fn replaces(story: &mut Story, words: &str, new: &str) -> usize {
+        // Find them.
+        let parts = crate::find::tests::find(story.lines(), words, false);
+        // Replace them, with the cursor after the first.
+        story.replace_parts(&parts, new, 0);
+        // Say how many there were.
+        parts.len()
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks replacing words that look different.
+    fn replacing_keeps_the_look() {
+        // Each of these has a text, what to find, what to put there, and the result.
+        for (from, words, new, to) in [
+            // Plain words.
+            ("I told her. Told her!", "told her", "saw", "I saw. saw!"),
+            // Words in bold stay bold,
+            ("I **told her** so", "told her", "saw", "I **saw** so"),
+            // and so do the letters around them.
+            ("*untold herbs*", "told her", "X", "*unXbs*"),
+            // Words that are partly italic follow the first letter.
+            ("I *told* her so", "told her", "saw him", "I *saw him* so"),
+            // Headings stay headings.
+            ("# Told her\n\nShe", "told her", "Saw", "# Saw\n\nShe"),
+            // Nothing is left behind when words are taken out.
+            ("I **told** her", "told", "", "I  her"),
+            // Signs in the new words are only signs.
+            ("xbx xbx", "b", "*", "x\\*x x\\*x"),
+            // Symbols that weren't touched stay as they were.
+            (
+                // The text,
+                "_one_ two\n__three__ two",
+                // what to find,
+                "two",
+                // what to put there,
+                "2",
+                // and the result.
+                "_one_ 2\n__three__ 2",
+            ),
+        ] {
+            // Open the text.
+            let mut story = Story::new(from.into());
+            // Replace the words.
+            replaces(&mut story, words, new);
+            // See if it came out right.
+            assert_eq!(story.text(), to, "{from}");
+            // Take it back in one step.
+            assert!(story.undo());
+            // It is as it was.
+            assert_eq!(story.text(), from);
+            // There was nothing else to take back.
+            assert!(!story.undo());
+            // Do it again.
+            assert!(story.redo());
+            // It is right again.
+            assert_eq!(story.text(), to);
+        }
+        // While the symbols are shown, they are ordinary letters.
+        let mut story = Story::new("I *told* her".into());
+        // Show them.
+        story.show_symbols(true);
+        // Replace one with its symbols.
+        replaces(&mut story, "*told*", "**saw**");
+        // The new symbols count.
+        assert_eq!(story.text(), "I **saw** her");
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks where the cursor goes.
+    fn the_cursor_goes_after_the_new_words() {
+        // Open a line with the same word three times.
+        let mut story = Story::new("one\n\nb b b end".into());
+        // Find them.
+        let parts = crate::find::tests::find(story.lines(), "b", false);
+        // Replace all, with the cursor after the second.
+        story.replace_parts(&parts, "new", 1);
+        // Type something there.
+        story.insert("!");
+        // It is in the right place.
+        assert_eq!(story.text(), "one\n\nnew new! new end");
+        // With no such part, nothing happens.
+        story.replace_parts(&[], "x", 0);
+        // The text is the same.
+        assert_eq!(story.text(), "one\n\nnew new! new end");
+    }
+
+    // The next function is a test.
+    #[test]
+    // Replaces words in thousands of made-up scenes, and checks everything around them.
+    fn replacing_touches_nothing_else() {
+        // Pieces to build scenes from.
+        let bits = "her| |told|*|**|_|\n|\n\n|# |é|👩‍👩‍👧|\\|.";
+        // Cut them apart.
+        let bits: Vec<_> = bits.split('|').collect();
+        // What to put in.
+        let news = ["", "x", "saw him", "*", "# ", "her her", "_é_"];
+        // A simple way to pick things, the same on every run.
+        let mut seed = 7_u64;
+        // Picks a number below this one.
+        let mut pick = |most: usize| {
+            // Mix the last number up,
+            seed = seed
+                // multiply it by a big number,
+                .wrapping_mul(6364136223846793005)
+                // add another,
+                .wrapping_add(1442695040888963407);
+            // and use its best part.
+            (seed >> 33) as usize % most
+        };
+        // Some looks can't be written in Markdown. Count those.
+        let mut odd = 0;
+        // Do this many times:
+        for _ in 0..20_000 {
+            // Build a scene.
+            let text: String = (0..pick(16) + 1).map(|_| bits[pick(bits.len())]).collect();
+            // Choose what to put in it,
+            let new = news[pick(news.len())];
+            // and whether to show the symbols.
+            let symbols = pick(4) == 0;
+            // Open it.
+            let mut story = Story::new(text.clone());
+            // Show them, or not.
+            story.show_symbols(symbols);
+            // Work out the words that should be there after.
+            let words = story
+                // take its lines,
+                .lines()
+                // Go through them,
+                .iter()
+                // and put the new words in each.
+                .map(|line| line.body.shown.replace("her", new));
+            // Put those lines together.
+            let words = words.collect::<Vec<_>>().join("\n");
+            // Replace.
+            let count = replaces(&mut story, "her", new);
+            // With hidden symbols, exactly those words are there.
+            if !symbols {
+                // Put the shown lines together.
+                let shown: Vec<_> = story
+                    // take its lines,
+                    .lines()
+                    // Go through them,
+                    .iter()
+                    // take the words of each,
+                    .map(|line| line.body.shown.as_str())
+                    // and gather them.
+                    .collect();
+                // They are the same, apart from the odd ones.
+                odd += usize::from(shown.join("\n") != words);
+            } else {
+                // With shown ones, the text itself is.
+                assert_eq!(story.text(), words, "{text:?} with {new:?}");
+            }
+            // If something was replaced:
+            if count > 0 && new != "her" {
+                // take it back,
+                assert!(story.undo());
+            }
+            // and the text is exactly as it was.
+            assert_eq!(story.text(), text);
+        }
+        // That is very rare, even in scenes as strange as these.
+        assert!(odd <= 10, "{odd} came out differently");
     }
 }

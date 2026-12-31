@@ -65,6 +65,13 @@ impl WritingPage {
         let story = editor.clone();
         // and one on the box for the name.
         let name = self.name().clone();
+        // See how much of the window the bar for finding words takes.
+        let bar = match self.finding {
+            // It is this tall when it is open,
+            true => self.find_bar.read(cx).height(),
+            // and not there when it is closed.
+            false => 0.,
+        };
         // Start a box.
         div()
             // Name it “typewriter”.
@@ -74,7 +81,7 @@ impl WritingPage {
             // Make it as wide as it can be.
             .w_full()
             // Make it as tall as the window, without the strip at the top.
-            .h(window.viewport_size().height - px(TOP))
+            .h(window.viewport_size().height - px(TOP + bar))
             // Hide anything that sticks out.
             .overflow_hidden()
             // Lay its contents out in a line.

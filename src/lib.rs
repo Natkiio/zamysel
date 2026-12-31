@@ -1,5 +1,7 @@
 //! Zamysel: a calm writing app for fiction.
 
+// Finds words in a scene.
+pub mod find;
 // The core: plain Rust, with no drawing code.
 pub mod goals;
 // Finding bold, italics and headings, and hiding their symbols.
@@ -29,6 +31,8 @@ pub mod typewriter;
 pub mod app;
 // The box that the story is written in.
 pub mod editor;
+// The bar for finding and replacing words.
+pub mod find_bar;
 // The home page.
 pub mod home;
 // Renaming, moving and deleting scenes.
