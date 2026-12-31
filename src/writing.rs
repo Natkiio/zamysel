@@ -27,6 +27,8 @@ use gpui_kit::{
 
 // Borrow these from our own files:
 use crate::{
+    // the page with every scene's notes, and what it tells us,
+    book_notes::{BookNotes, NoteClicked},
     // the box for the story, and what it tells us,
     editor::{CloseMenu, Edited, Editor},
     // the bar for finding words,
@@ -35,6 +37,8 @@ use crate::{
     goals::{self, Goals},
     // what goes on in the scene list,
     manage::{Dragged, Item, Landing, Managing},
+    // a note on the page with all of them,
+    note_list::{Chapter, Note},
     // a scene's notes,
     notes::SceneNotes,
     // the panel on the right, and what it tells us,
@@ -94,6 +98,12 @@ pub struct WritingPage {
     pub(crate) finding: bool,
     // Listens for the bar asking to be closed.
     _find_events: Subscription,
+    /// The page with every scene's notes, which keeps what was last looked for.
+    book_notes: Entity<BookNotes>,
+    /// Whether that page is shown, in place of the open scene.
+    pub(crate) showing_notes: bool,
+    // Keeps us listening for news from it.
+    _notes_events: Subscription,
     // The open scene, with its boxes.
     scene: OpenScene,
     // The counts for it.
@@ -375,6 +385,20 @@ impl WritingPage {
                     page.stop_finding(window, cx)
                 },
             );
+            // Make the page with every scene's notes.
+            let book_notes = cx.new(|cx| BookNotes::new(window, cx));
+            // Listen to it:
+            let notes_events = cx.subscribe_in(
+                // this page,
+                &book_notes,
+                // in this window.
+                window,
+                // When a note is clicked, go to its scene.
+                |page: &mut Self, _, NoteClicked(note), window, cx| {
+                    // This is how to do that.
+                    page.go_to_note(note, window, cx)
+                },
+            );
             // Put the page together:
             let mut page = Self {
                 // the open scene,
@@ -385,6 +409,12 @@ impl WritingPage {
                 finding: false,
                 // Go on listening to it.
                 _find_events: find_events,
+                // the page with every scene's notes,
+                book_notes,
+                // which isn't shown yet,
+                showing_notes: false,
+                // what we listen to in it,
+                _notes_events: notes_events,
                 // its counts,
                 stats,
                 // the stats and goals,
@@ -444,6 +474,17 @@ impl WritingPage {
         let panel = self.scene.panel.clone();
         // Copy the open scene's tags into the list of scenes.
         self.project.scenes[self.current].tags = panel.read(cx).tags().to_vec();
+        // Do the same with its notes.
+        self.project.scenes[self.current].notes = panel.read(cx).notes(cx);
+        // If the page with every scene's notes is shown:
+        if self.showing_notes {
+            // take the scenes that have some,
+            let chapters = self.chapters_with_notes();
+            // and let it show them.
+            self.book_notes
+                // It stays where it is if nothing changed.
+                .update(cx, |notes, cx| notes.show(chapters, cx));
+        }
         // Count all the tags.
         let all = self.all_tags();
         // Show every scene again once none have the tag.
@@ -478,8 +519,101 @@ impl WritingPage {
         self.focus_editor(window, cx);
     }
 
+    // Lists the scenes that have notes, under their chapters.
+    fn chapters_with_notes(&self) -> Vec<Chapter> {
+        // Take the chapters in order.
+        let chapters = self.project.chapters().into_iter();
+        // For each one:
+        let chapters = chapters.map(|(chapter, scenes)| {
+            // take its scenes,
+            let scenes = scenes.iter().map(|&i| &self.project.scenes[i]);
+            // keep the ones with notes,
+            let scenes = scenes.filter(|scene| !scene.notes.is_empty());
+            // and put them under its name.
+            (chapter_name(chapter), scenes.cloned().collect::<Vec<_>>())
+        });
+        // Leave out chapters with nothing in them.
+        chapters.filter(|(_, scenes)| !scenes.is_empty()).collect()
+    }
+
+    /// Shows every scene's notes in place of the open scene.
+    fn open_book_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // If it is shown already, or the open scene isn't safe yet, stay here.
+        if self.showing_notes || !self.leave(window, cx) {
+            // Stop here.
+            return;
+        }
+        // Another app may have changed some, so read them again.
+        self.project.reread_notes();
+        // Show the page.
+        self.showing_notes = true;
+        // Give it the notes.
+        self.refresh_tags(cx);
+        // Put the cursor in its search box.
+        self.focus_editor(window, cx);
+    }
+
+    /// Shows a scene in place of the notes. False if it couldn't be opened.
+    fn go_to_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Remember what was shown.
+        let notes = std::mem::take(&mut self.showing_notes);
+        // If it isn't the open scene:
+        if index != self.current {
+            // open it.
+            self.show_scene(index, window, cx);
+        }
+        // See if that worked.
+        let there = index == self.current;
+        // If it didn't, stay on the page with the notes.
+        self.showing_notes = notes && !there;
+        // Put the cursor where it belongs.
+        self.focus_editor(window, cx);
+        // Ask for this to be drawn again.
+        cx.notify();
+        // Say whether it worked.
+        there
+    }
+
+    // Opens a note's scene, with the cursor in the note.
+    fn go_to_note(&mut self, note: &Note, window: &mut Window, cx: &mut Context<Self>) {
+        // If the open scene isn't safe yet, stay here.
+        if !self.leave(window, cx) {
+            // Stop here.
+            return;
+        }
+        // Find the scene. If it is gone, or it can't be opened, stay here.
+        let index = self.project.position(&note.scene);
+        // Try to go there.
+        if !index.is_some_and(|index| self.go_to_scene(index, window, cx)) {
+            // Stop here.
+            return;
+        }
+        // If the panel is closed, open it. If that can't be saved:
+        if !self.project.panel_open()
+            // This is what went wrong.
+            && let Err(problem) = self.project.set_panel_open(true)
+        {
+            // Show the writer.
+            self.notice = Some(problem);
+        }
+        // Go to the note in the panel.
+        self.scene.panel.update(cx, |panel, cx| {
+            // This is how to do that.
+            panel.go_to_note(note.index, &note.text, window, cx)
+        });
+    }
+
     // Puts the cursor in the story.
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // If the notes are shown instead, the cursor goes to their search box.
+        if self.showing_notes {
+            // Put it there,
+            self.book_notes
+                // This is how to do that.
+                .update(cx, |notes, cx| notes.focus(window, cx));
+            // and stop here.
+            return;
+        }
         // In the open scene,
         self.scene
             // take what holds the keyboard for the story,
@@ -769,10 +903,10 @@ impl WritingPage {
         cx: &mut Context<Self>,
         // It gives nothing back.
     ) {
-        // Only if it is another scene, and this one is safely saved:
-        if index != self.current && self.leave(window, cx) {
-            // Open it.
-            self.show_scene(index, window, cx);
+        // If something else is shown, and the open scene is safe:
+        if (index != self.current || self.showing_notes) && self.leave(window, cx) {
+            // show the chosen one.
+            self.go_to_scene(index, window, cx);
         }
     }
 
@@ -805,6 +939,8 @@ impl WritingPage {
                 self.folded.remove(&chapter);
                 // A new scene has no tags, so it would be hidden.
                 self.shown_tag = None;
+                // Leave the page with the notes.
+                self.showing_notes = false;
                 // Open the new scene.
                 self.show_scene(index, window, cx);
             }
@@ -961,6 +1097,15 @@ impl WritingPage {
 
     /// Opens the bar for finding words, or goes back to it.
     pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // If the notes are shown, look for words in them instead.
+        if self.showing_notes {
+            // Go to their search box,
+            self.book_notes
+                // This is how to do that.
+                .update(cx, |notes, cx| notes.start_search(window, cx));
+            // and stop here.
+            return;
+        }
         // Close any menu.
         self.cancel(window, cx);
         // Take the story,
@@ -985,6 +1130,11 @@ impl WritingPage {
 
     /// Goes to the next place with the words, or back. Opens the bar if it's closed.
     pub fn find_next(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The notes have no next place to go to.
+        if self.showing_notes {
+            // Stop here.
+            return;
+        }
         // If the bar is closed:
         if !self.finding {
             // It is open now.
@@ -1257,6 +1407,59 @@ impl WritingPage {
                     // Clicking it adds a chapter.
                     .on_click(cx.listener(|page, _, window, cx| page.add_chapter(window, cx))),
             )
+            // Put Book notes at the bottom.
+            .child(self.book_notes_row(cx))
+    }
+
+    // Draws the row that opens Book notes, with how many there are.
+    fn book_notes_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Count every scene's notes.
+        let count: usize = self.project.scenes.iter().map(|s| s.notes.len()).sum();
+        // Start a box.
+        div()
+            // Leave 16 points around the line at both sides.
+            .mx(px(16.))
+            // Leave 8 points above the row,
+            .pt(px(8.))
+            // and 4 under it.
+            .pb(px(4.))
+            // Draw a thin line above it,
+            .border_t_1()
+            // in our line colour.
+            .border_color(color(LINE))
+            // Put the row in it.
+            .child(
+                // Start with our usual row,
+                sidebar_row("book-notes")
+                    // as wide as the rows above it.
+                    .mx(px(-8.))
+                    // Leave 10 points between its contents.
+                    .gap(px(10.))
+                    // If the page is shown:
+                    .when(self.showing_notes, |row| {
+                        // fill the row, and make it a little bold.
+                        row.bg(color(SELECTED)).font_weight(FontWeight::SEMIBOLD)
+                    })
+                    // Start with a picture of a note,
+                    .child(icon("icons/sticky-note.svg").size(px(20.)))
+                    // then the name,
+                    .child(div().flex_1().child("Book notes"))
+                    // and end with the number.
+                    .child(
+                        // It is in a box
+                        div()
+                            // with text 14 points in size,
+                            .text_size(px(14.))
+                            // never bold,
+                            .font_weight(FontWeight::NORMAL)
+                            // in grey.
+                            .text_color(color(TEXT_MUTED))
+                            // This is the number.
+                            .child(with_commas(count as u32)),
+                    )
+                    // When it is clicked, show the page.
+                    .on_click(cx.listener(|page, _, window, cx| page.open_book_notes(window, cx))),
+            )
     }
 
     /// Says which tag the list is showing. Clicking it shows every scene.
@@ -1428,13 +1631,8 @@ impl WritingPage {
             // and down when it isn't.
             false => "icons/chevron-down.svg",
         };
-        // Scenes that aren't in any folder.
-        let label = match chapter {
-            // call them “Unplaced”.
-            "" => "Unplaced".to_string(),
-            // A chapter inside another folder shows both names.
-            chapter => chapter.replace('/', " / "),
-        };
+        // Work out what to call it.
+        let label = chapter_name(chapter);
         // Make a copy of its name to keep.
         let chapter = chapter.to_string();
         // This is what the menu will be about.
@@ -1625,7 +1823,7 @@ impl WritingPage {
         // See if this scene is being renamed.
         let is_renaming = matches!(&self.managing.renaming, Some(r) if r.item == item);
         // See if this is the open scene.
-        let open = index == self.current;
+        let open = index == self.current && !self.showing_notes;
         // The open one stands out, and the others are quiet.
         let colour = if open { TEXT } else { TEXT_MUTED };
         // Start the row, named after its number.
@@ -1819,8 +2017,10 @@ impl Render for WritingPage {
         self.refresh_name(window, cx);
         // See if typewriter mode is on.
         let typewriter = self.project.typewriter();
+        // The panel is about one scene, so it isn't beside the page with all the notes.
+        let panel = self.project.panel_open() && !self.showing_notes;
         // Work out how much room messages have to leave at each side:
-        let (left, right) = match (typewriter, self.project.panel_open()) {
+        let (left, right) = match (typewriter, panel) {
             // in typewriter mode, almost none,
             (true, _) => (24., 24.),
             // with both panels open, room for both,
@@ -1907,39 +2107,42 @@ impl Render for WritingPage {
                                 // which goes to the home page when it is clicked.
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
                         )
-                        // Put this inside it:
-                        .child(
-                            // Start a box.
-                            div()
-                                // Name it “toggle-panel”.
-                                .id("toggle-panel")
-                                // Let our tests find it.
-                                .test_support()
-                                // Place it freely, on top of the rest.
-                                .absolute()
-                                // Place it 12 points from the right edge.
-                                .right(px(12.))
-                                // Place it 7 points from the top edge.
-                                .top(px(7.))
-                                // Leave 4 points inside it, on every side.
-                                .p(px(4.))
-                                // Round its corners by 6 points.
-                                .rounded(px(6.))
-                                // Show the hand pointer over it.
-                                .cursor_pointer()
-                                // Fill it with the pointed-at colour while the mouse is over it.
-                                .hover(|style| style.bg(color(HOVER)))
-                                // Put the “panel-right” picture in it.
-                                .child(icon("icons/panel-right.svg"))
-                                // When the other one is clicked,
-                                .on_click(
-                                    // on this page,
-                                    cx.listener(|page, _, window, cx| {
-                                        // open or close the panel.
-                                        page.toggle_panel(window, cx)
-                                    }),
-                                ),
-                        )
+                        // The page with all the notes has no panel to open or close.
+                        .when(!self.showing_notes, |bar| {
+                            // The other pages have a button for it:
+                            bar.child(
+                                // Start a box.
+                                div()
+                                    // Name it “toggle-panel”.
+                                    .id("toggle-panel")
+                                    // Let our tests find it.
+                                    .test_support()
+                                    // Place it freely, on top of the rest.
+                                    .absolute()
+                                    // Place it 12 points from the right edge.
+                                    .right(px(12.))
+                                    // Place it 7 points from the top edge.
+                                    .top(px(7.))
+                                    // Leave 4 points inside it, on every side.
+                                    .p(px(4.))
+                                    // Round its corners by 6 points.
+                                    .rounded(px(6.))
+                                    // Show the hand pointer over it.
+                                    .cursor_pointer()
+                                    // Fill it with the pointed-at colour while the mouse is over it.
+                                    .hover(|style| style.bg(color(HOVER)))
+                                    // Put the “panel-right” picture in it.
+                                    .child(icon("icons/panel-right.svg"))
+                                    // When the other one is clicked,
+                                    .on_click(
+                                        // on this page,
+                                        cx.listener(|page, _, window, cx| {
+                                            // open or close the panel.
+                                            page.toggle_panel(window, cx)
+                                        }),
+                                    ),
+                            )
+                        })
                     }),
             )
             // Under the bar, if typewriter mode is on,
@@ -1981,13 +2184,16 @@ impl Render for WritingPage {
                             .flex()
                             // Stack them from top to bottom.
                             .flex_col()
-                            // with the bar for finding words above it, if it is open.
-                            .children(self.find_row())
-                            // Put the page under it.
-                            .child(self.page()),
+                            // Fill it with one of these:
+                            .map(|middle| match self.showing_notes {
+                                // every scene's notes,
+                                true => middle.child(self.book_notes.clone()),
+                                // or the open scene, with the bar for finding words above it.
+                                false => middle.children(self.find_row()).child(self.page()),
+                            }),
                     )
                     // If the panel is open:
-                    .when(self.project.panel_open(), |row| {
+                    .when(panel, |row| {
                         // Add it on the right.
                         row.child(
                             // Start a box.
@@ -2042,6 +2248,17 @@ impl Render for WritingPage {
             .children(self.menu(cx))
             // The list of tags, if it is open.
             .children(self.tag_list(cx))
+    }
+}
+
+/// What to call a chapter. The scenes in none of them are “Unplaced”.
+fn chapter_name(chapter: &str) -> String {
+    // Look at its folder:
+    match chapter {
+        // with none, say so,
+        "" => "Unplaced".to_string(),
+        // and otherwise use its name, with more space around a slash.
+        chapter => chapter.replace('/', " / "),
     }
 }
 
