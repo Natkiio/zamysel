@@ -21,8 +21,8 @@ fn main() {
 
         // Turn on the shortcuts.
         bind_keys(cx);
-        // Put up the menus, with typewriter mode unticked.
-        set_menus(false, cx);
+        // Put up the menus, with nothing ticked.
+        set_menus(false, false, cx);
         // When a window is closed:
         cx.on_window_closed(|cx, _| {
             // If it was the last one,

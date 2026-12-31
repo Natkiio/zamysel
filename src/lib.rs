@@ -2,6 +2,8 @@
 
 // The core: plain Rust, with no drawing code.
 pub mod goals;
+// Finding bold, italics and headings, and hiding their symbols.
+pub mod markdown;
 // The idea, tags, goal and notes of a scene.
 pub mod notes;
 // The list of projects kept outside the Zamysel folder.
@@ -10,6 +12,8 @@ pub mod places;
 pub mod project;
 // Numbers about the writing, like sentences and reading time.
 pub mod stats;
+// The text of a scene, and every way of changing it.
+pub mod story;
 // Finding, opening and saving files.
 pub mod store;
 // The rules for tags.
@@ -23,6 +27,8 @@ pub mod typewriter;
 
 // What you see, drawn with GPUI.
 pub mod app;
+// The box that the story is written in.
+pub mod editor;
 // The home page.
 pub mod home;
 // Renaming, moving and deleting scenes.

@@ -16,10 +16,8 @@ use std::{
 use gpui_kit::{
     // its ready-made pieces:
     component::{
-        // finding places in a text,
-        RopeExt as _,
         // the boxes to type in, and news from them,
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState},
     },
     // its everyday building tools,
     prelude::*,
@@ -29,6 +27,8 @@ use gpui_kit::{
 
 // Borrow these from our own files:
 use crate::{
+    // the box for the story, and what it tells us,
+    editor::{Edited, Editor},
     // the goals,
     goals::{self, Goals},
     // what goes on in the scene list,
@@ -49,8 +49,6 @@ use crate::{
     style::*,
     // the rules for tags,
     tags,
-    // and typewriter mode.
-    typewriter::Typewriter,
 };
 
 // Takes a shared file, so that nobody else can use it at the same time.
@@ -82,8 +80,8 @@ pub struct WritingPage {
     pub(crate) managing: Managing,
     // A message to show, if there is one.
     pub(crate) notice: Option<String>,
-    // What typewriter mode has to remember.
-    pub(crate) typewriter: Typewriter,
+    // Whether the Markdown symbols are shown.
+    markdown: bool,
     /// Only scenes with this tag are in the sidebar.
     shown_tag: Option<String>,
     /// The list of all tags is open.
@@ -113,7 +111,7 @@ struct OpenScene {
     /// Shared with the background save.
     file: Arc<Mutex<SceneFile>>,
     // The box the story is typed in.
-    editor: Entity<TextareaState>,
+    editor: Entity<Editor>,
     // The box the scene's name is typed in.
     name: Entity<InputState>,
     // The panel on the right.
@@ -123,7 +121,7 @@ struct OpenScene {
     /// Where the notes should be. If saving put them elsewhere, it made a copy.
     notes_path: PathBuf,
     // Keeps us listening to all of these.
-    _events: [Subscription; 6],
+    _events: [Subscription; 5],
 }
 
 /// Where the open scene was before a change to the project.
@@ -181,7 +179,19 @@ impl Files {
 // How an open scene is made.
 impl OpenScene {
     // Makes the boxes for a scene that has been read.
-    fn new(files: Files, window: &mut Window, cx: &mut Context<WritingPage>) -> Self {
+    fn new(
+        // What was read.
+        files: Files,
+        // Whether typewriter mode is on.
+        typewriter: bool,
+        // Whether the Markdown symbols are shown.
+        markdown: bool,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for the writing page.
+        cx: &mut Context<WritingPage>,
+        // It gives back the open scene.
+    ) -> Self {
         // Take the files apart into:
         let Files {
             // the name,
@@ -200,14 +210,17 @@ impl OpenScene {
         } = files;
         // Make the box for the story:
         let editor = cx.new(|cx| {
-            // An empty one says “Begin…”.
-            let mut editor = TextareaState::new(window, cx).placeholder("Begin…");
-            // Put the story in.
-            editor.set_value(text, window, cx);
-            // Carry on from the end, where the writing stopped.
-            let end = editor.text().offset_to_position(editor.text().len());
-            // Put the cursor at that place.
-            editor.set_cursor_position(end, window, cx);
+            // Put the story in. The cursor goes to the end, where the writing stopped.
+            let mut editor = Editor::new(text, cx);
+            // Use typewriter mode if it is on.
+            editor.set_typewriter(typewriter, cx);
+            // Give it the keyboard, so that the writing can start.
+            editor.focus_handle(cx).focus(window, cx);
+            // If the symbols should be shown:
+            if markdown {
+                // Show them.
+                editor.show_symbols(true, window, cx);
+            }
             // Hand back the box.
             editor
         });
@@ -217,24 +230,8 @@ impl OpenScene {
         let panel = cx.new(|cx| ScenePanel::new(notes, window, cx));
         // Listen to all of them:
         let events = [
-            // when something happens to the story,
-            cx.subscribe(&editor, |page, _, event, cx| {
-                // and the text has changed:
-                if matches!(event, InputEvent::Change) {
-                    // In typewriter mode, follow the cursor.
-                    page.follow_cursor();
-                    // Save soon.
-                    page.changed(cx);
-                }
-            }),
-            // When the editor changes in any way, like the cursor moving:
-            cx.observe(&editor, |page, _, cx| {
-                // The paragraph with the cursor in it may have changed.
-                if page.project.typewriter() {
-                    // Ask for this to be drawn again.
-                    cx.notify();
-                }
-            }),
+            // when the story has changed, save soon.
+            cx.subscribe(&editor, |page, _, _: &Edited, cx| page.changed(cx)),
             // When something in the panel changes:
             cx.subscribe(&panel, |page, _, _: &Changed, cx| {
                 // Bring the tags up to date.
@@ -357,7 +354,7 @@ impl WritingPage {
             // Put the page together:
             let mut page = Self {
                 // the open scene,
-                scene: OpenScene::new(files, window, cx),
+                scene: OpenScene::new(files, project.typewriter(), false, window, cx),
                 // its counts,
                 stats,
                 // the stats and goals,
@@ -374,8 +371,8 @@ impl WritingPage {
                 managing: Managing::default(),
                 // no message,
                 notice: None,
-                // nothing for typewriter mode to remember yet,
-                typewriter: Typewriter::default(),
+                // the Markdown symbols hidden,
+                markdown: false,
                 // every scene shown,
                 shown_tag: None,
                 // the list of tags closed,
@@ -455,10 +452,12 @@ impl WritingPage {
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         // In the open scene,
         self.scene
-            // in the box for the story,
+            // take what holds the keyboard for the story,
             .editor
-            // put the cursor.
-            .update(cx, |editor, cx| editor.focus(window, cx));
+            // which the box can hand over,
+            .focus_handle(cx)
+            // and give it the keyboard.
+            .focus(window, cx);
     }
 
     // Something was typed, so it has to be saved.
@@ -493,7 +492,7 @@ impl WritingPage {
                     // Take the story's file,
                     scene.file.clone(),
                     // the story as it is now,
-                    scene.editor.read(cx).text().clone(),
+                    scene.editor.read(cx).story().text().to_string(),
                     // the notes' file,
                     scene.notes_file.clone(),
                     // the notes, if they have changed,
@@ -510,8 +509,6 @@ impl WritingPage {
             let (result, stats) = cx
                 // start a job in the background,
                 .background_spawn(async move {
-                    // turn the story into plain text,
-                    let text = text.to_string();
                     // save it and the notes,
                     let result = save_both(&file, &text, &notes_file, notes, revision);
                     // and count what is in it.
@@ -549,7 +546,7 @@ impl WritingPage {
         // Give this save the next number.
         self.revision += 1;
         // Take the story.
-        let text = self.scene.editor.read(cx).value();
+        let text = self.scene.editor.read(cx).story().text().to_string();
         // Take the notes, if they have changed.
         let notes = self.scene.panel.read(cx).to_save(cx);
         // Take both files.
@@ -697,10 +694,10 @@ impl WritingPage {
                 self.stats = Stats::of(&files.text);
                 // Remember how many words it has.
                 self.project.scenes[index].words = self.stats.words;
+                // See if typewriter mode is on.
+                let typewriter = self.project.typewriter();
                 // Make its boxes.
-                self.scene = OpenScene::new(files, window, cx);
-                // Forget where the text was in typewriter mode.
-                self.typewriter = Typewriter::default();
+                self.scene = OpenScene::new(files, typewriter, self.markdown, window, cx);
                 // This is the open scene now.
                 self.current = index;
                 // Write that down, and say so if it fails.
@@ -915,7 +912,7 @@ impl WritingPage {
     }
 
     // Lets the rest of the app use the box for the story.
-    pub(crate) fn editor(&self) -> &Entity<TextareaState> {
+    pub(crate) fn editor(&self) -> &Entity<Editor> {
         // It belongs to the open scene.
         &self.scene.editor
     }
@@ -924,6 +921,28 @@ impl WritingPage {
     pub(crate) fn name(&self) -> &Entity<InputState> {
         // It belongs to the open scene.
         &self.scene.name
+    }
+
+    /// Whether the Markdown symbols are shown.
+    pub fn markdown_on(&self) -> bool {
+        // Hand over the answer.
+        self.markdown
+    }
+
+    /// Shows or hides the Markdown symbols. The other scenes follow when they open.
+    pub fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Take the opposite of what it is now.
+        self.markdown = !self.markdown;
+        // Close any open menu.
+        self.cancel(window, cx);
+        // Keep the choice for the box.
+        let on = self.markdown;
+        // Take another handle on the box.
+        let editor = self.scene.editor.clone();
+        // Show or hide them there.
+        editor.update(cx, |editor, cx| editor.show_symbols(on, window, cx));
+        // Put the cursor back in the story.
+        self.focus_editor(window, cx);
     }
 
     // Opens or closes the panel on the right.
@@ -1652,20 +1671,19 @@ impl WritingPage {
             // Put this inside it:
             .child(
                 // Then the story, not too wide to read,
-                div().w_full().max_w(px(714.)).flex_1().min_h_0().child(
-                    // in its box.
-                    Textarea::new(&self.scene.editor)
-                        // Leave out the toolkit's own box around it.
-                        .appearance(false)
-                        // Tell screen readers it is “Scene”.
-                        .aria_label("Scene")
-                        // Make it as tall as its space.
-                        .h(relative(1.))
-                        // Make the text 20 points in size.
-                        .text_size(px(20.))
-                        // Make each line 1.45 times as tall as its letters.
-                        .line_height(relative(1.45)),
-                ),
+                div()
+                    // Make it as wide as it can be.
+                    .w_full()
+                    // Never let it be wider than 714 points.
+                    .max_w(px(714.))
+                    // Let it take up the free space.
+                    .flex_1()
+                    // Let it shrink in height if it has to.
+                    .min_h_0()
+                    // Make the text 20 points in size.
+                    .text_size(px(20.))
+                    // Put the story in it.
+                    .child(self.scene.editor.clone()),
             )
     }
 }

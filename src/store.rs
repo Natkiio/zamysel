@@ -24,13 +24,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     // the goals,
     goals::Goals,
+    // and two ways of looking at a text.
+    markdown::plain,
     // the scene's notes,
     notes::SceneNotes,
     // the list of projects kept somewhere else,
     places::{self, Place},
     // what the home page shows, and how many projects it has room for,
     project::{Project, RECENT_LIMIT},
-    // and two ways of looking at a text.
+    // our small questions about words,
     text::{count_words, last_sentence},
 };
 
@@ -374,8 +376,10 @@ fn fill_card(project: &mut Project, folder: &Path, settings: Settings) {
         project.scene = scene.name().into();
         // Read its text, or use nothing if that fails.
         let text = fs::read_to_string(folder.join(&scene.path)).unwrap_or_default();
-        // Take its last sentence.
-        project.last_line = last_sentence(&text).into();
+        // Find the last line with something in it.
+        let last = text.lines().rfind(|line| !line.trim().is_empty());
+        // Take its last sentence, without the Markdown symbols.
+        project.last_line = last_sentence(&plain(last.unwrap_or_default())).into();
     }
 }
 

@@ -7,8 +7,10 @@ rust-version = "1.100" # GPUI 0.3 needs it
 [dependencies]
 gpui-kit = "1.2.0"
 jiff = "1.1.1" # dates; the UI toolkit already uses it
+markdown = "1.0.0" # finds bold, italics and headings; the UI toolkit already uses it
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+unicode-segmentation = "1.14.0" # moves the cursor by whole letters and words; the UI toolkit already uses it
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # For the Trash. The UI toolkit already uses it.
@@ -20,4 +22,8 @@ tempfile = "3.27.0"
 
 [[test]]
 name = "write_a_scene"
+harness = false # windows must run on the main thread
+
+[[test]]
+name = "write_markdown"
 harness = false # windows must run on the main thread
