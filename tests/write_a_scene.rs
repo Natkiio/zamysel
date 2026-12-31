@@ -47,7 +47,7 @@ impl Writer {
             bind_keys(cx);
         });
         // Use the folder as the library.
-        let library = Library::new(folder);
+        let library = Library::new(folder, folder.with_file_name("projects.toml"));
         // In the app,
         let window = cx
             // open a window of the usual size,
@@ -227,6 +227,14 @@ impl Writer {
                 cx,
             );
         });
+    }
+
+    // Presses Cmd-O and picks this folder. Nothing means changing their mind.
+    fn picks(&mut self, folder: &Path) {
+        // SAFETY: nothing else is running that reads the environment.
+        unsafe { std::env::set_var("ZAMYSEL_PICK", folder) };
+        // Press Cmd-O.
+        self.presses("cmd-o");
     }
 
     // Saves a picture of the page.
@@ -609,6 +617,8 @@ fn main() {
     writes_in_typewriter_mode();
     // Then tags.
     tags_scenes();
+    // Then projects from other folders.
+    opens_folders();
     // Say that it all worked.
     println!("write_a_scene: ok");
 }
@@ -1204,4 +1214,218 @@ fn tags_scenes() {
     assert!(writer.sees(("tag", 1usize)) && !writer.sees(("tag", 2usize)));
     // They are in the file with the new name.
     assert_eq!(notes("Chapter 1/The Shop.md"), "## Tags\n\nAnna, clocks\n");
+}
+
+/// Opens projects that are kept outside the Zamysel folder.
+fn opens_folders() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // Someone else's projects are kept here.
+    let novels = dir.path().join("Novels");
+    // This is the one we will open.
+    let lighthouse = novels.join("The Lighthouse");
+    // A quick way to read a file, or nothing if there isn't one.
+    let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+
+    // Make that project with Zamysel, in a library of its own.
+    let mut writer = Writer::opens_zamysel(&novels);
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “The Lighthouse”.
+    writer.types("The Lighthouse");
+    // Press Enter.
+    writer.presses("enter");
+    // Type “The lamp went out.”.
+    writer.types("The lamp went out.");
+    // Click “add-chapter”.
+    writer.clicks("add-chapter");
+    // Type “Morning.”.
+    writer.types("Morning.");
+    // Click “idea”.
+    writer.clicks("idea");
+    // Type “A calm day.”.
+    writer.types("A calm day.");
+    // Press Cmd-Shift-H, to go home.
+    writer.presses("cmd-shift-h");
+    // Forget that library's own list.
+    let _ = fs::remove_file(dir.path().join("projects.toml"));
+
+    // Open Zamysel with an empty library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Change our mind in the picker.
+    writer.picks(Path::new(""));
+    // We should still be at home, with no message.
+    assert!(writer.sees("new-project") && !writer.sees("choose-another"));
+
+    // A folder with something else in it isn't a project.
+    let photos = dir.path().join("Holiday photos");
+    // Make it.
+    fs::create_dir(&photos).unwrap();
+    // Put a file in it.
+    fs::write(photos.join("beach.md"), "Sunny.").unwrap();
+    // Pick it with the button this time.
+    unsafe { std::env::set_var("ZAMYSEL_PICK", &photos) };
+    // Click “open-folder”.
+    writer.clicks("open-folder");
+    // The window should say what is wrong.
+    assert!(writer.sees("choose-another"));
+    // Save a picture called “16-not-a-project”.
+    writer.takes_picture("16-not-a-project");
+    // Press Escape.
+    writer.presses("escape");
+    // The window is gone.
+    assert!(!writer.sees("choose-another"));
+    // Nothing was added to the folder.
+    assert_eq!(fs::read_dir(&photos).unwrap().count(), 1);
+
+    // The shortcuts should still work after that. Make a project of our own.
+    writer.presses("cmd-n");
+    // Type “Mine”.
+    writer.types("Mine");
+    // Press Enter.
+    writer.presses("enter");
+    // Type “My own words”.
+    writer.types("My own words");
+    // Pick the wrong folder while writing.
+    writer.picks(&photos);
+    // Typing now shouldn't reach the story.
+    writer.types("lost");
+    // Click “cancel”.
+    writer.clicks("cancel");
+    // The cursor is back in the story.
+    writer.types(" stay.");
+    // Pick the wrong folder again.
+    writer.picks(&photos);
+    // Next time we will pick the right one.
+    unsafe { std::env::set_var("ZAMYSEL_PICK", &lighthouse) };
+    // Enter does what the bright button does.
+    writer.presses("enter");
+    // The words we were writing were saved first.
+    assert_eq!(
+        // Our scene should have
+        read(&library.join("Mine/Chapter 1/Scene 1.md")),
+        // everything but the lost word.
+        "My own words stay."
+    );
+    // The project is open at its last scene, with both of its scenes.
+    assert!(writer.sees(("scene", 1usize)) && !writer.sees("choose-another"));
+    // Type something in it.
+    writer.types(" Gulls.");
+    // Press Cmd-Shift-H, to go home.
+    writer.presses("cmd-shift-h");
+    // It was saved where it was,
+    assert!(read(&lighthouse.join("Chapter 2/Scene 1.md")).contains("Morning."));
+    // with the new words,
+    assert!(read(&lighthouse.join("Chapter 2/Scene 1.md")).contains("Gulls."));
+    // and the other scene and the notes are as they were.
+    assert_eq!(
+        // The first scene should have
+        read(&lighthouse.join("Chapter 1/Scene 1.md")),
+        // the words it had.
+        "The lamp went out."
+    );
+    // Read the notes too.
+    assert!(read(&lighthouse.join("Scene notes/Chapter 2/Scene 1.md")).contains("A calm day."));
+    // Nothing was copied into our own folder.
+    assert!(!library.join("The Lighthouse").exists());
+
+    // Open our own project, so that the other one is in the list.
+    writer.clicks(("project", 0usize));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // Press Cmd-Shift-H, to go home.
+    writer.presses("cmd-shift-h");
+    // Make sure that ours is the newest, as both were opened in the same second.
+    let settings = library.join("Mine/zamysel.toml");
+    // Read when it was opened.
+    let text: toml::Table = read(&settings).parse().unwrap();
+    // Take the number.
+    let opened = text["last_opened"].as_integer().unwrap();
+    // Write a later one.
+    let later = read(&settings).replace(&opened.to_string(), &(opened + 60).to_string());
+    // Save it.
+    fs::write(&settings, later).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Save a picture called “17-kept-elsewhere”.
+    writer.takes_picture("17-kept-elsewhere");
+    // It can be opened, so there is no ×.
+    assert!(writer.sees(("project", 0usize)) && !writer.sees(("forget", 0usize)));
+
+    // The drive it is on is unplugged.
+    fs::rename(&novels, dir.path().join("Away")).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // It is still listed, and can be taken off the list.
+    assert!(writer.sees(("forget", 0usize)));
+    // Save a picture called “18-not-found”.
+    writer.takes_picture("18-not-found");
+    // Click it anyway.
+    writer.clicks(("project", 0usize));
+    // We should still be at home, and nothing was made there.
+    assert!(writer.sees("new-project") && !novels.exists());
+    // The drive is plugged in again.
+    fs::rename(dir.path().join("Away"), &novels).unwrap();
+    // Click it again.
+    writer.clicks(("project", 0usize));
+    // It opens.
+    assert!(writer.sees(("scene", 1usize)));
+    // Press Cmd-Shift-H, to go home.
+    writer.presses("cmd-shift-h");
+    // Unplug the drive once more.
+    fs::rename(&novels, dir.path().join("Away")).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Take the project off the list.
+    writer.clicks(("forget", 0usize));
+    // It is gone from the list,
+    assert!(!writer.sees(("project", 0usize)));
+    // but not from the disk.
+    assert!(read(&dir.path().join("Away/The Lighthouse/Chapter 2/Scene 1.md")).contains("Gulls."));
+
+    // A project whose settings are damaged can't be opened, or changed.
+    let broken = dir.path().join("Broken");
+    // Make its folder.
+    fs::create_dir(&broken).unwrap();
+    // Write settings that make no sense.
+    fs::write(broken.join("zamysel.toml"), "not [ toml").unwrap();
+    // Pick it.
+    writer.picks(&broken);
+    // The window says so.
+    assert!(writer.sees("choose-another"));
+    // The file is as it was, and it is the only one.
+    assert_eq!(read(&broken.join("zamysel.toml")), "not [ toml");
+    // Count what is in the folder.
+    assert_eq!(fs::read_dir(&broken).unwrap().count(), 1);
+
+    // Words that can't be saved must never be left behind. Open our project.
+    writer.picks(&library.join("Mine"));
+    // Find the folder that its scene is in.
+    let chapter = library.join("Mine/Chapter 1");
+    // Remember who may change it.
+    let normal = fs::metadata(&chapter).unwrap().permissions();
+    // Take a copy of that.
+    let mut locked = normal.clone();
+    // Let nobody change it.
+    locked.set_readonly(true);
+    // Lock the folder, so that saving fails.
+    fs::set_permissions(&chapter, locked).unwrap();
+    // Type “ Precious.”.
+    writer.types(" Precious.");
+    // Bring the other project back.
+    fs::rename(dir.path().join("Away"), &novels).unwrap();
+    // Try to open it.
+    writer.picks(&lighthouse);
+    // We should still be in our own project, which has only one scene.
+    assert!(writer.sees(("scene", 0usize)) && !writer.sees(("scene", 1usize)));
+    // Unlock the folder.
+    fs::set_permissions(&chapter, normal).unwrap();
+    // Try again.
+    writer.picks(&lighthouse);
+    // This time the other project opens,
+    assert!(writer.sees(("scene", 1usize)));
+    // and the words are safe.
+    assert!(read(&chapter.join("Scene 1.md")).contains("Precious."));
 }

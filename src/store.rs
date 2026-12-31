@@ -26,6 +26,8 @@ use crate::{
     goals::Goals,
     // the scene's notes,
     notes::SceneNotes,
+    // the list of projects kept somewhere else,
+    places::{self, Place},
     // what the home page shows, and how many projects it has room for,
     project::{Project, RECENT_LIMIT},
     // and two ways of looking at a text.
@@ -40,30 +42,145 @@ const NOTES_FOLDER: &str = "Scene notes";
 /// Errors are plain sentences, ready to show to the writer.
 pub type Result<T> = std::result::Result<T, String>;
 
-/// The folder that holds every project, normally `~/Zamysel`.
+/// The folder that holds every project, normally `~/Zamysel`, and the list of
+/// the projects that are kept somewhere else.
 #[derive(Clone)]
-// The folder with all the projects.
+// What the library knows.
 pub struct Library {
-    // Where it is.
+    // Where the folder is.
     root: PathBuf,
+    // Where the list is.
+    places: PathBuf,
 }
 
 // What the library can do.
 impl Library {
-    // Makes a library in this folder.
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        // Remember the folder.
-        Self { root: root.into() }
+    // Makes a library with this folder and this list.
+    pub fn new(root: impl Into<PathBuf>, places: impl Into<PathBuf>) -> Self {
+        // Make a new one with:
+        Self {
+            // the folder,
+            root: root.into(),
+            // and the list.
+            places: places.into(),
+        }
     }
 
     /// `~/Zamysel`, or the folder in `ZAMYSEL_LIBRARY` when trying things out.
     pub fn default_location() -> Self {
-        // See if the tests chose a folder:
-        Self::new(match std::env::var_os("ZAMYSEL_LIBRARY") {
-            // if they did, use it,
-            Some(folder) => PathBuf::from(folder),
-            // and if not, use Zamysel in the writer's home folder.
-            None => std::env::home_dir().unwrap_or_default().join("Zamysel"),
+        // Find the writer's home folder.
+        let home = std::env::home_dir().unwrap_or_default();
+        // See if someone chose another folder to try things out in:
+        match std::env::var_os("ZAMYSEL_LIBRARY").map(PathBuf::from) {
+            // if they did, keep the list in it too, away from the real one,
+            Some(folder) => Self::new(&folder, folder.join(".projects.toml")),
+            // and if not, use the usual places:
+            None => Self::new(
+                // the Zamysel folder,
+                home.join("Zamysel"),
+                // and where Mac apps keep their settings.
+                home.join("Library/Application Support/Zamysel/projects.toml"),
+            ),
+        }
+    }
+
+    // Tells whether a project is straight in the Zamysel folder.
+    fn is_ours(&self, folder: &Path) -> bool {
+        // See if the folder it is in is that one.
+        folder
+            // take the folder it is in,
+            .parent()
+            // and compare the two.
+            .is_some_and(|parent| places::same(parent, &self.root))
+    }
+
+    /// Makes sure a folder is a project before anything in it is touched.
+    pub fn check(&self, folder: &Path) -> Result<()> {
+        // Take its name, to use in the messages.
+        let name = last_part(folder);
+        // If there is no such folder:
+        if !folder.is_dir() {
+            // Say so, and what might help.
+            return Err(format!(
+                // what happened, and what might help.
+                "“{name}” can’t be found. If it’s on a drive, plug the drive in and try again."
+            ));
+        }
+        // Look for our settings file in it:
+        match fs::metadata(folder.join(SETTINGS_FILE)) {
+            // if it is there, this is a project,
+            Ok(file) if file.is_file() => return Ok(()),
+            // if we aren't allowed to look, say so,
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                // with the reason.
+                return Err(problem(&format!("open “{name}”"), e));
+            }
+            // A folder in the Zamysel folder is a project without one too.
+            _ if self.is_ours(folder) => return Ok(()),
+            // and anything else isn't a project.
+            _ => {}
+        }
+        // A way to tell whether a folder is a project.
+        let is_project = |folder: &Path| folder.join(SETTINGS_FILE).is_file();
+        // See if it is a chapter, or something else inside a project:
+        if let Some(project) = folder.ancestors().skip(1).find(|above| is_project(above)) {
+            // Take the project's name.
+            let project = last_part(project);
+            // Say which folder to choose.
+            return Err(format!(
+                // what it is part of, and what to choose.
+                "“{name}” is part of “{project}”. Choose “{project}” instead."
+            ));
+        }
+        // Look at what is in the folder.
+        let mut inside = fs::read_dir(folder).into_iter().flatten().flatten();
+        // See if there are projects in it:
+        if inside.any(|entry| is_project(&entry.path())) {
+            // Say that one of them should be chosen.
+            return Err(format!(
+                // what is in it, and what to choose.
+                "“{name}” has projects inside it. Choose one of them instead."
+            ));
+        }
+        // There is nothing here that we know:
+        Err(format!(
+            // say so, and what to look for.
+            "“{name}” has no project in it. Choose the project’s main folder, the one with its \
+             chapters inside. Nothing in this folder was changed."
+        ))
+    }
+
+    /// Remembers a project that was opened, if it is kept somewhere else.
+    pub fn remember(&self, folder: &Path) -> Result<()> {
+        // The ones in the Zamysel folder are always found:
+        if self.is_ours(folder) {
+            // Stop here: there is nothing to do.
+            return Ok(());
+        }
+        // Describe the project:
+        let place = Place {
+            // where it is,
+            folder: folder.into(),
+            // what it is called,
+            title: Settings::read(folder)?.title,
+            // and that it was opened just now.
+            last_opened: now(),
+        };
+        // In the list:
+        places::change(&self.places, |places| {
+            // Take out what we knew about it.
+            places.retain(|old| !places::same(&old.folder, folder));
+            // Put in the new description.
+            places.push(place);
+        })
+    }
+
+    /// Takes a project off the list. The project itself is left alone.
+    pub fn forget(&self, folder: &Path) -> Result<()> {
+        // Keep every project but this one.
+        places::change(&self.places, |places| {
+            // Drop it, and keep the rest.
+            places.retain(|old| old.folder != folder)
         })
     }
 
@@ -107,39 +224,43 @@ impl Library {
         Ok(project.folder)
     }
 
-    /// The projects opened most recently, newest first.
+    /// The projects opened most recently, newest first. If one of them can be
+    /// opened, that one comes first of all.
     pub fn recent(&self) -> Vec<Project> {
-        // Look in the folder. If that can't be done,
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            // there are no projects to show.
-            return Vec::new();
-        };
-        // Make a list of when each was opened, where it is, and its settings:
-        let mut found: Vec<(u64, PathBuf, Settings)> = entries
-            // skip anything we can't read,
-            .flatten()
+        // Look in the Zamysel folder. If it isn't there, there is nothing in it.
+        let entries = fs::read_dir(&self.root).into_iter().flatten().flatten();
+        // Describe each project in it:
+        let mut found: Vec<Found> = entries
+            // take its place,
+            .map(|entry| entry.path())
             // keep only folders that aren't hidden,
-            .filter(|entry| entry.path().is_dir() && !is_hidden(&entry.path()))
-            // and for each one:
-            .map(|entry| {
-                // Take its place on the disk.
-                let folder = entry.path();
-                // A damaged settings file must not hide the project.
-                let settings = Settings::read(&folder).unwrap_or_else(|_| Settings::named(&folder));
-                // See when it was opened last:
-                let opened = match settings.last_opened {
-                    // if we don't know, use when the folder last changed,
-                    0 => modified(&folder),
-                    // and otherwise use what we wrote down.
-                    time => time,
-                };
-                // Hand the three back together.
-                (opened, folder, settings)
-            })
+            .filter(|folder| folder.is_dir() && !is_hidden(folder))
+            // and read what we need.
+            .map(|folder| Found::read(folder, None))
             // Gather the results into a list.
             .collect();
+        // Go through the projects that are kept somewhere else:
+        for place in places::read(&self.places) {
+            // If we don't have this one already:
+            if !found
+                // Go through them one at a time.
+                .iter()
+                // and see if any is in the same place.
+                .any(|other| places::same(&other.folder, &place.folder))
+            {
+                // Add it.
+                found.push(Found::read(place.folder.clone(), Some(place)));
+            }
+        }
         // Put the newest first. If two are the same, go by name.
-        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        found.sort_by(|a, b| (b.opened.cmp(&a.opened)).then_with(|| a.folder.cmp(&b.folder)));
+        // Find the first one that can be opened:
+        if let Some(i) = found.iter().position(|project| !project.missing) {
+            // Take it out of its place,
+            let first = found.remove(i);
+            // and put it at the front, as the big card is for carrying on.
+            found.insert(0, first);
+        }
         // Keep only as many as there is room for.
         found.truncate(RECENT_LIMIT);
         // Now take what we found,
@@ -149,30 +270,93 @@ impl Library {
             // Number them, starting from 0.
             .enumerate()
             // and turn each one into what the home page shows:
-            .map(|(i, (opened, folder, settings))| {
+            .map(|(i, found)| {
                 // Start a project with:
                 let mut project = Project {
                     // its title,
-                    title: settings.title.clone(),
+                    title: found.settings.title.clone(),
                     // its goal,
-                    goal: settings.goal,
-                    // and how many days ago it was opened.
-                    days_since_opened: (now().saturating_sub(opened) / 86_400) as u32,
+                    goal: found.settings.goal,
+                    // how many days ago it was opened,
+                    days_since_opened: (now().saturating_sub(found.opened) / 86_400) as u32,
+                    // where it is kept,
+                    place: found.place,
+                    // and whether it can't be found.
+                    missing: found.missing,
                     // Leave everything else as it normally is.
                     ..Default::default()
                 };
-                // Only the main card shows the writing, so only read that one.
-                if i == 0 {
-                    // The first one is the big card, which shows more.
-                    fill_card(&mut project, &folder, settings);
+                // The first one is the big card, which shows more.
+                if i == 0 && !project.missing {
+                    // Read what only the card needs.
+                    fill_card(&mut project, &found.folder, found.settings);
                 }
                 // Remember where it is.
-                project.folder = folder;
+                project.folder = found.folder;
                 // Hand it back.
                 project
             })
             // Gather the results into a list.
             .collect()
+    }
+}
+
+// A project that belongs on the home page.
+struct Found {
+    // When it was opened last.
+    opened: u64,
+    // Where it is.
+    folder: PathBuf,
+    // Its settings.
+    settings: Settings,
+    // Where to say that it is kept. Empty for the Zamysel folder.
+    place: String,
+    // Whether its folder is gone.
+    missing: bool,
+}
+
+// How these are found.
+impl Found {
+    // Reads a project. The ones kept somewhere else come with what we remember.
+    fn read(folder: PathBuf, listed: Option<Place>) -> Self {
+        // It is missing if we expected a project here and there isn't one.
+        let missing = listed.is_some() && !folder.join(SETTINGS_FILE).is_file();
+        // Read its settings, or go by the folder's name if that fails.
+        let mut settings = Settings::read(&folder).unwrap_or_else(|_| Settings::named(&folder));
+        // Work out where to say that it is kept:
+        let place = match &listed {
+            // somewhere else needs a label,
+            Some(_) => places::label(&folder, &std::env::home_dir().unwrap_or_default()),
+            // and the Zamysel folder doesn't.
+            None => String::new(),
+        };
+        // If it is missing, use what we remember:
+        if let Some(listed) = listed.filter(|_| missing) {
+            // when it was opened,
+            settings.last_opened = listed.last_opened;
+            // and what it is called.
+            settings.title = listed.title;
+        }
+        // See when it was opened last:
+        let opened = match settings.last_opened {
+            // if we don't know, use when the folder last changed,
+            0 => modified(&folder),
+            // and otherwise use what was written down.
+            time => time,
+        };
+        // Make a new one with:
+        Self {
+            // when it was opened,
+            opened,
+            // where it is,
+            folder,
+            // its settings,
+            settings,
+            // where to say that it is,
+            place,
+            // and whether it is missing.
+            missing,
+        }
     }
 }
 
@@ -1249,7 +1433,7 @@ fn is_taken(from: &Path, to: &Path) -> bool {
 
 /// Writes to a temporary file, then swaps it in. A crash halfway leaves the old
 /// file whole.
-fn write_safely(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_safely(path: &Path, text: &str) -> io::Result<()> {
     // Choose a hidden name beside the real file.
     let temporary = path.with_file_name(format!(".{}.saving", last_part(path)));
     // Make that file.
@@ -1263,7 +1447,7 @@ fn write_safely(path: &Path, text: &str) -> io::Result<()> {
 }
 
 // Finds a name for a copy.
-fn free_copy_path(path: &Path) -> PathBuf {
+pub(crate) fn free_copy_path(path: &Path) -> PathBuf {
     // Take the file's name.
     let name = last_part(path);
     // Cut the ending off:
@@ -1365,7 +1549,7 @@ fn is_hidden(path: &Path) -> bool {
 }
 
 // Tells the last part of a path, like “Scene 1.md”.
-fn last_part(path: &Path) -> String {
+pub(crate) fn last_part(path: &Path) -> String {
     // Take the name,
     path.file_name()
         // or nothing if there isn't one,
@@ -1377,7 +1561,7 @@ fn last_part(path: &Path) -> String {
 }
 
 // Writes what went wrong in a way people can read.
-fn problem(action: &str, error: impl std::fmt::Display) -> String {
+pub(crate) fn problem(action: &str, error: impl std::fmt::Display) -> String {
     // What we were doing, and then why it failed.
     format!("Zamysel couldn't {action}: {error}")
 }
@@ -1418,7 +1602,7 @@ mod tests {
         // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
         // Put a library in it.
-        let library = Library::new(dir.path().join("Zamysel"));
+        let library = Library::new(dir.path().join("Zamysel"), dir.path().join("projects.toml"));
         // Hand back both.
         (dir, library)
     }
@@ -1445,6 +1629,149 @@ mod tests {
         assert_eq!(project.title(), "The Clockmaker");
         // It has one chapter with one scene.
         assert_eq!(names(&project), ["Chapter 1/Scene 1.md"]);
+    }
+
+    // Makes a project outside the library, with some words in it.
+    fn project_elsewhere(dir: &tempfile::TempDir) -> PathBuf {
+        // Use a second library to make it.
+        let other = Library::new(dir.path().join("Novels"), dir.path().join("other.toml"));
+        // Make the project.
+        let folder = other.create("The Lighthouse").unwrap();
+        // Write something in its scene.
+        fs::write(folder.join("Chapter 1/Scene 1.md"), "The lamp went out.").unwrap();
+        // Hand back where it is.
+        folder
+    }
+
+    // Reads every file in a folder, to see later whether anything changed.
+    fn everything_in(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        // Start with nothing.
+        let mut all = Vec::new();
+        // For each thing in the folder:
+        for entry in fs::read_dir(folder).unwrap() {
+            // Take its place.
+            let path = entry.unwrap().path();
+            // See what it is:
+            match path.is_dir() {
+                // look inside a folder,
+                true => all.extend(everything_in(&path)),
+                // and read a file.
+                false => all.push((path.clone(), fs::read(&path).unwrap())),
+            }
+        }
+        // Put them in order, so that two lists can be compared.
+        all.sort();
+        // Hand back the list.
+        all
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks projects that aren't in the Zamysel folder.
+    fn projects_kept_elsewhere_are_remembered_and_stay_put() {
+        // Make an empty library to try things in.
+        let (dir, library) = library();
+        // Make a project in it, opened a while ago.
+        let ours = library.create("Ours").unwrap();
+        // Make one somewhere else.
+        let folder = project_elsewhere(&dir);
+        // Take a note of everything in it.
+        let before = everything_in(&folder);
+        // It is a project.
+        library.check(&folder).unwrap();
+        // Remember both.
+        library.remember(&ours).unwrap();
+        // The one from somewhere else too.
+        library.remember(&folder).unwrap();
+        // Remembering one twice shouldn't list it twice.
+        library.remember(&folder).unwrap();
+        // Only the one from somewhere else is written down.
+        assert_eq!(places::read(&library.places).len(), 1);
+        // Nothing in it has changed.
+        assert_eq!(everything_in(&folder), before);
+        // Both are on the home page.
+        let recent = library.recent();
+        // There are two of them.
+        assert_eq!(recent.len(), 2);
+        // Find each one.
+        let find = |title: &str| recent.iter().find(|p| p.title == title).unwrap();
+        // Only the one from somewhere else says where it is.
+        assert!(find("The Lighthouse").place.ends_with("Novels"));
+        // The other doesn't have to.
+        assert_eq!(find("Ours").place, "");
+
+        // Its folder goes away, like a drive that is unplugged.
+        let away = dir.path().join("Away");
+        // Move everything out of the way.
+        fs::rename(dir.path().join("Novels"), &away).unwrap();
+        // Look at the home page again.
+        let recent = library.recent();
+        // The one that can be opened comes first,
+        assert_eq!(
+            // the first one
+            (recent[0].title.as_str(), recent[0].missing),
+            // is ours, and it is there,
+            ("Ours", false)
+        );
+        // and the missing one still has its name.
+        assert_eq!(
+            // the second one
+            (recent[1].title.as_str(), recent[1].missing),
+            // is the other, and it is missing.
+            ("The Lighthouse", true)
+        );
+        // It can't be opened now,
+        assert!(
+            // ask the library
+            library
+                // to look at the missing one,
+                .check(&recent[1].folder)
+                // expect a problem,
+                .unwrap_err()
+                // and see that it says so.
+                .contains("can’t be found")
+        );
+        // and trying to didn't make anything there.
+        assert!(!dir.path().join("Novels").exists());
+
+        // The folder comes back.
+        fs::rename(&away, dir.path().join("Novels")).unwrap();
+        // So does the project.
+        assert!(library.recent().iter().all(|project| !project.missing));
+        // Take it off the list.
+        library.forget(&recent[1].folder).unwrap();
+        // It isn't shown any more,
+        assert_eq!(library.recent().len(), 1);
+        // but it is still on the disk, as it was.
+        assert_eq!(everything_in(&folder), before);
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that only projects can be opened, and nothing else is touched.
+    fn folders_that_are_not_projects_are_left_alone() {
+        // Make an empty library to try things in.
+        let (dir, library) = library();
+        // Make a project somewhere else.
+        let folder = project_elsewhere(&dir);
+        // Make a folder that has nothing to do with us.
+        let photos = dir.path().join("Holiday photos");
+        // Put a file in it.
+        write_new(&photos.join("Beach/notes.md"), b"sunny").unwrap();
+        // Take a note of everything there is.
+        let before = everything_in(dir.path());
+        // A quick way to see what is wrong with a folder.
+        let wrong = |folder: &Path| library.check(folder).unwrap_err();
+        // The photos aren't a project.
+        assert!(wrong(&photos).contains("“Holiday photos” has no project in it"));
+        // A chapter is only a part of one.
+        assert!(wrong(&folder.join("Chapter 1")).contains("Choose “The Lighthouse” instead"));
+        // The folder around projects isn't one itself.
+        assert!(wrong(folder.parent().unwrap()).contains("has projects inside it"));
+        // Some folders aren't there at all.
+        assert!(wrong(&dir.path().join("Gone")).contains("can’t be found"));
+        // Nothing has changed anywhere.
+        assert_eq!(everything_in(dir.path()), before);
     }
 
     // The next function is a test.

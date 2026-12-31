@@ -242,3 +242,98 @@ pub fn tag_row(id: impl Into<ElementId>, label: String, scenes: Option<usize>) -
                 .child(count.to_string())
         }))
 }
+
+/// A small window in the middle of the page, with the rest darkened behind it.
+pub fn dialog(window: impl IntoElement) -> impl IntoElement {
+    // Start a box.
+    div()
+        // Name it “dim”.
+        .id("dim")
+        // Place it freely, on top of the rest.
+        .absolute()
+        // Stretch it over the whole area.
+        .inset_0()
+        // Lay its contents out in a line.
+        .flex()
+        // Line them up along the middle.
+        .items_center()
+        // Keep them in the centre.
+        .justify_center()
+        // Darken the page behind it.
+        .bg(rgba(0x1c1d1e99))
+        // Stop clicks reaching what is behind it.
+        .occlude()
+        // Put the window in it.
+        .child(window)
+}
+
+/// The box of a small window, with its heading.
+pub fn dialog_box(heading: &'static str) -> Div {
+    // Start a box.
+    div()
+        // Make it 460 points wide.
+        .w(px(460.))
+        // Leave 28 points inside it, on every side.
+        .p(px(28.))
+        // Lay its contents out in a line.
+        .flex()
+        // Stack them from top to bottom.
+        .flex_col()
+        // Round its corners by 12 points.
+        .rounded(px(12.))
+        // Fill it with the panel colour.
+        .bg(rgb(CARD))
+        // Draw a thin line around it.
+        .border_1()
+        // Make that line the line grey.
+        .border_color(rgb(LINE))
+        // Put this inside it:
+        .child(
+            // Start a box.
+            div()
+                // Leave 14 points of space below it.
+                .mb(px(14.))
+                // Make the text 22 points in size.
+                .text_size(px(22.))
+                // Make the text fairly bold.
+                .font_weight(FontWeight::SEMIBOLD)
+                // Write the heading in it.
+                .child(heading),
+        )
+}
+
+/// The row of buttons at the bottom of a small window.
+pub fn dialog_buttons() -> Div {
+    // Start a box.
+    div()
+        // Lay its contents out in a line.
+        .flex()
+        // Line them up along the middle.
+        .items_center()
+        // Push them to the far end.
+        .justify_end()
+        // Leave 8 points between them.
+        .gap(px(8.))
+}
+
+/// A button that says “Cancel”.
+pub fn cancel_button() -> impl Clickable {
+    // Start a box.
+    div()
+        // Name it “cancel”.
+        .id("cancel")
+        // Let our tests find it.
+        .test_support()
+        // Leave 20 points inside it, on the left and right.
+        .px(px(20.))
+        // Leave 8 points inside it, above and below.
+        .py(px(8.))
+        // Round its corners by 8 points.
+        .rounded(px(8.))
+        // Show the hand pointer over it.
+        .cursor_pointer()
+        // Fill it with the pointed-at grey while the mouse is over it.
+        .hover(|style| style.bg(rgb(HOVER)))
+        // Write “Cancel” in it.
+        .child("Cancel")
+}

@@ -1,7 +1,7 @@
 //! The home page: carry on with the current project, pick another, or start one.
 
 // Borrow Rust's way of keeping a place on the disk.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // Borrow these from the toolkit that draws the app:
 use gpui_kit::{
@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 // Borrow projects, the library, and our colours and shared pieces.
-use crate::{project::Project, store::Library, style::*};
+use crate::{app::OpenFolder, project::Project, store::Library, style::*};
 
 // How wide the middle of the page is.
 const COLUMN_WIDTH: f32 = 640.;
@@ -35,6 +35,8 @@ pub struct HomePage {
     naming: Option<Naming>,
     // A message to show, if there is one.
     notice: Option<String>,
+    // Keeps us listening for the writer coming back to the window.
+    _events: Subscription,
 }
 
 // A new project being named.
@@ -50,7 +52,20 @@ struct Naming {
 // What the home page can do.
 impl HomePage {
     // Makes the home page.
-    pub fn new(library: Library, notice: Option<String>) -> Self {
+    pub fn new(
+        // Where the projects are.
+        library: Library,
+        // A message to show, if there is one.
+        notice: Option<String>,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives back the new page.
+    ) -> Self {
+        // When the writer comes back from another app, a drive may have been
+        // plugged in, so look for the projects again.
+        let events = cx.observe_window_activation(window, |page, _, cx| page.refresh(cx));
         // Make a new one with:
         Self {
             // the projects, newest first,
@@ -59,9 +74,38 @@ impl HomePage {
             library,
             // no project being named yet,
             naming: None,
-            // and the message, if there is one.
+            // the message, if there is one,
             notice,
+            // and a way to know when the writer comes back.
+            _events: events,
         }
+    }
+
+    // Looks for the projects again.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        // Read the list.
+        self.projects = self.library.recent();
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // Takes a project that can't be found off the list.
+    fn forget(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        // Take it off, and show what went wrong if that failed.
+        self.notice = self.library.forget(folder).err();
+        // Show the new list.
+        self.refresh(cx);
+    }
+
+    /// Puts the cursor back in the name being typed. False if there isn't one.
+    pub fn focus_name(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // If a project is being named:
+        if let Some(naming) = &self.naming {
+            // Put the cursor in its box.
+            naming.name.update(cx, |name, cx| name.focus(window, cx));
+        }
+        // Say whether there was one.
+        self.naming.is_some()
     }
 
     // Asks for the name of a new project.
@@ -274,25 +318,106 @@ impl HomePage {
             )
             // For each project, numbered:
             .children(projects.iter().enumerate().map(|(i, project)| {
+                // Keep where it is, for the ×.
+                let folder = project.folder.clone();
+                // Fade it if it can't be found.
+                let strength = if project.missing { 0.45 } else { 1. };
+                // Choose what to write on the right:
+                let when = match project.missing {
+                    // that it is gone,
+                    true => "Can’t be found".into(),
+                    // or when it was last opened.
+                    false => project.opened_label(),
+                };
                 // Make a row.
                 row(("project", i))
                     // Clicking it opens the project.
                     .on_click(Self::open_on_click(project.folder.clone(), cx))
-                    // Put a grey book picture first.
-                    .child(icon("icons/book.svg").text_color(rgb(TEXT_MUTED)))
-                    // Then the title, cut short if it is long.
-                    .child(div().flex_1().truncate().child(project.title.clone()))
+                    // Put this inside it:
+                    .child(
+                        // A grey book picture first,
+                        icon("icons/book.svg")
+                            // in quiet grey,
+                            .text_color(rgb(TEXT_MUTED))
+                            // faded if it can't be found.
+                            .opacity(strength),
+                    )
                     // Put this inside it:
                     .child(
                         // Start a box.
                         div()
+                            // Let it shrink in width if it has to.
+                            .min_w_0()
+                            // Cut text that is too long, with dots.
+                            .truncate()
+                            // Fade it if it can't be found.
+                            .opacity(strength)
+                            // Write the title in it.
+                            .child(project.title.clone()),
+                    )
+                    // Put this inside it:
+                    .child(
+                        // Start a box.
+                        div()
+                            // Let it take up the free space.
+                            .flex_1()
+                            // Let it shrink in width if it has to.
+                            .min_w_0()
+                            // Leave 4 points inside it, on the left.
+                            .pl(px(4.))
+                            // Cut text that is too long, with dots.
+                            .truncate()
                             // Make the text 14 points in size.
                             .text_size(px(14.))
                             // Make the text or picture quiet grey.
                             .text_color(rgb(TEXT_MUTED))
-                            // Write when it was last opened.
-                            .child(project.opened_label()),
+                            // Fade it if it can't be found.
+                            .opacity(strength)
+                            // Write where the project is kept, if it isn't in the usual place.
+                            .child(project.place.clone()),
                     )
+                    // Put this inside it:
+                    .child(
+                        // Start a box.
+                        div()
+                            // Never squash or stretch it.
+                            .flex_none()
+                            // Make the text 14 points in size.
+                            .text_size(px(14.))
+                            // Make the text or picture quiet grey.
+                            .text_color(rgb(TEXT_MUTED))
+                            // Write when it was last opened, or that it is gone.
+                            .child(when),
+                    )
+                    // If it can't be found:
+                    .when(project.missing, |row| {
+                        // Add a small ×:
+                        row.child(
+                            // Start a box.
+                            div()
+                                // Name it after its project.
+                                .id(("forget", i))
+                                // Let our tests find it.
+                                .test_support()
+                                // Leave 3 points inside it, on every side.
+                                .p(px(3.))
+                                // Round its corners by 5 points.
+                                .rounded(px(5.))
+                                // Fill it with the chosen grey while the mouse is over it.
+                                .hover(|style| style.bg(rgb(SELECTED)))
+                                // Tell screen readers it is “Take off the list”.
+                                .aria_label("Take off the list")
+                                // Draw the × itself.
+                                .child(icon("icons/x.svg").size(px(14.)))
+                                // When it is clicked:
+                                .on_click(cx.listener(move |page, _, _, cx| {
+                                    // Don't open the project too.
+                                    cx.stop_propagation();
+                                    // Take it off the list.
+                                    page.forget(&folder, cx)
+                                })),
+                        )
+                    })
             }))
     }
 
@@ -316,154 +441,83 @@ impl HomePage {
             // and grey for anything else.
             None => TEXT_MUTED,
         };
-        // Start a box.
-        div()
-            // Name it “dim”.
-            .id("dim")
-            // Place it freely, on top of the rest.
-            .absolute()
-            // Stretch it over the whole area.
-            .inset_0()
-            // Lay its contents out in a line.
-            .flex()
-            // Line them up along the middle.
-            .items_center()
-            // Keep them in the centre.
-            .justify_center()
-            // Darken the page behind it.
-            .bg(rgba(0x1c1d1e99))
-            // Stops the page underneath from reacting.
-            .occlude()
-            // Put this inside it:
-            .child(
-                // Start a box.
-                div()
-                    // Make it 460 points wide.
-                    .w(px(460.))
-                    // Leave 28 points inside it, on every side.
-                    .p(px(28.))
-                    // Lay its contents out in a line.
-                    .flex()
-                    // Stack them from top to bottom.
-                    .flex_col()
-                    // Round its corners by 12 points.
-                    .rounded(px(12.))
-                    // Fill it with the panel colour.
-                    .bg(rgb(CARD))
-                    // Draw a thin line around it.
-                    .border_1()
-                    // Make that line the line grey.
-                    .border_color(rgb(LINE))
-                    // When a key is pressed:
-                    .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
-                        // If it is Escape,
-                        if event.keystroke.key == "escape" {
-                            // close the window.
-                            page.stop_naming(cx);
-                        }
-                    }))
-                    // Put this inside it:
-                    .child(
-                        // Start a box.
-                        div()
-                            // Leave 14 points of space below it.
-                            .mb(px(14.))
-                            // Make the text 22 points in size.
-                            .text_size(px(22.))
-                            // Make the text fairly bold.
-                            .font_weight(FontWeight::SEMIBOLD)
-                            // Write “New project” in it.
-                            .child("New project"),
-                    )
-                    // Put this inside it:
-                    .child(
-                        // Start a box.
-                        div()
-                            // Make it 44 points tall.
-                            .h(px(44.))
-                            // Leave 4 points inside it, on the left and right.
-                            .px(px(4.))
-                            // Lay its contents out in a line.
-                            .flex()
-                            // Line them up along the middle.
-                            .items_center()
-                            // Round its corners by 8 points.
-                            .rounded(px(8.))
-                            // Fill it with the page colour.
-                            .bg(rgb(BACKGROUND))
-                            // Put this inside it:
-                            .child(
-                                // Draw the box for the name.
-                                Input::new(&naming.name)
-                                    // Leave out the toolkit's own box around it.
-                                    .appearance(false)
-                                    // Tell screen readers it is “Project name”.
-                                    .aria_label("Project name")
-                                    // Make the text 18 points in size.
-                                    .text_size(px(18.)),
-                            ),
-                    )
-                    // Put this inside it:
-                    .child(
-                        // Start a box.
-                        div()
-                            // Leave 10 points of space above it.
-                            .mt(px(10.))
-                            // Leave 20 points of space below it.
-                            .mb(px(20.))
-                            // Cut text that is too long, with dots.
-                            .truncate()
-                            // Make the text 14 points in size.
-                            .text_size(px(14.))
-                            // Give the line under it the colour we chose.
-                            .text_color(rgb(hint_colour))
-                            // Write that line.
-                            .child(hint),
-                    )
-                    // Put this inside it:
-                    .child(
-                        // Start a box.
-                        div()
-                            // Lay its contents out in a line.
-                            .flex()
-                            // Line them up along the middle.
-                            .items_center()
-                            // Push them to the far end.
-                            .justify_end()
-                            // Leave 8 points between them.
-                            .gap(px(8.))
-                            // Put this inside it:
-                            .child(
-                                // Start a box.
-                                div()
-                                    // Name it “cancel”.
-                                    .id("cancel")
-                                    // Let our tests find it.
-                                    .test_support()
-                                    // Leave 20 points inside it, on the left and right.
-                                    .px(px(20.))
-                                    // Leave 8 points inside it, above and below.
-                                    .py(px(8.))
-                                    // Round its corners by 8 points.
-                                    .rounded(px(8.))
-                                    // Show the hand pointer over it.
-                                    .cursor_pointer()
-                                    // Fill it with the pointed-at grey while the mouse is over it.
-                                    .hover(|style| style.bg(rgb(HOVER)))
-                                    // Write “Cancel” in it.
-                                    .child("Cancel")
-                                    // Clicking Cancel closes the window.
-                                    .on_click(cx.listener(|page, _, _, cx| page.stop_naming(cx))),
-                            )
-                            // Put this inside it:
-                            .child(
-                                // A bright button to make the project.
-                                main_button("create", "Create")
-                                    // Clicking it makes the project.
-                                    .on_click(cx.listener(|page, _, _, cx| page.create(cx))),
-                            ),
-                    ),
-            )
+        // Draw it in the middle of the page, with its heading.
+        dialog(
+            // The box, with:
+            dialog_box("New project")
+                // When a key is pressed:
+                .on_key_down(cx.listener(|page, event: &KeyDownEvent, _, cx| {
+                    // If it is Escape,
+                    if event.keystroke.key == "escape" {
+                        // close the window.
+                        page.stop_naming(cx);
+                    }
+                }))
+                // Put this inside it:
+                .child(
+                    // Start a box.
+                    div()
+                        // Make it 44 points tall.
+                        .h(px(44.))
+                        // Leave 4 points inside it, on the left and right.
+                        .px(px(4.))
+                        // Lay its contents out in a line.
+                        .flex()
+                        // Line them up along the middle.
+                        .items_center()
+                        // Round its corners by 8 points.
+                        .rounded(px(8.))
+                        // Fill it with the page colour.
+                        .bg(rgb(BACKGROUND))
+                        // Put this inside it:
+                        .child(
+                            // Draw the box for the name.
+                            Input::new(&naming.name)
+                                // Leave out the toolkit's own box around it.
+                                .appearance(false)
+                                // Tell screen readers it is “Project name”.
+                                .aria_label("Project name")
+                                // Make the text 18 points in size.
+                                .text_size(px(18.)),
+                        ),
+                )
+                // Put this inside it:
+                .child(
+                    // Start a box.
+                    div()
+                        // Leave 10 points of space above it.
+                        .mt(px(10.))
+                        // Leave 20 points of space below it.
+                        .mb(px(20.))
+                        // Cut text that is too long, with dots.
+                        .truncate()
+                        // Make the text 14 points in size.
+                        .text_size(px(14.))
+                        // Give the line under it the colour we chose.
+                        .text_color(rgb(hint_colour))
+                        // Write that line.
+                        .child(hint),
+                )
+                // Put this inside it:
+                .child(
+                    // The row of buttons, with:
+                    dialog_buttons()
+                        // Cancel, which closes the window,
+                        .child(
+                            // when it is clicked,
+                            cancel_button()
+                                // without making anything,
+                                .on_click(cx.listener(|page, _, _, cx| page.stop_naming(cx))),
+                        )
+                        // and a bright button,
+                        .child(
+                            // which says “Create”,
+                            main_button("create", "Create")
+                                // and makes the project.
+                                .on_click(cx.listener(|page, _, _, cx| page.create(cx))),
+                        ),
+                ),
+        )
     }
 }
 
@@ -473,10 +527,10 @@ impl Render for HomePage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Take the first project apart from the others.
         let (current, others) = match self.projects.split_first() {
-            // If there is one, it gets the big card.
-            Some((current, others)) => (Some(current), others),
-            // If not, there is nothing to list.
-            None => (None, &[][..]),
+            // If it can be opened, it gets the big card.
+            Some((current, others)) if !current.missing => (Some(current), others),
+            // If not, none of them can, so they all go in the list.
+            _ => (None, &self.projects[..]),
         };
 
         // Start a box.
@@ -532,14 +586,15 @@ impl Render for HomePage {
                                 ),
                             )
                             // The next button:
-                            .child(action(
-                                // its name,
-                                "open-folder",
-                                // its picture,
-                                "icons/folder-open.svg",
-                                // and its words.
-                                "Open folder",
-                            ))
+                            .child(
+                                // Its name, its picture and its words.
+                                action("open-folder", "icons/folder-open.svg", "Open folder")
+                                    // When it is clicked, do the same as Cmd-O.
+                                    .on_click(|_, window, cx| {
+                                        // Ask the app to let the writer choose a folder.
+                                        window.dispatch_action(Box::new(OpenFolder), cx)
+                                    }),
+                            )
                             // Then the button for all the projects.
                             .child(action("all-projects", "icons/library.svg", "All projects")),
                     ),
