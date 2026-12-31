@@ -1,702 +1,1207 @@
 //! Uses Zamysel the way a writer does, in a window that isn't shown.
 //! Pictures of each step go into `target/screenshots`.
 
+// Borrow files, places on the disk, sharing and time from Rust.
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+// Borrow the toolkit, and its way of testing windows.
 use gpui_kit::{test::TestWindowExt, *};
+// Borrow these from our own app:
 use zamysel::{
+    // the app and its keys,
     app::{Zamysel, bind_keys},
+    // the library, which finds the projects,
     store::Library,
+    // the pictures and the colours.
     style::{Icons, set_theme},
 };
 
+// Someone who uses the app, for the test.
 struct Writer {
+    // The app they are using.
     cx: HeadlessAppContext,
+    // The window they are looking at.
     window: AnyWindowHandle,
 }
 
+// What they can do.
 impl Writer {
+    // Opens Zamysel with the projects in this folder.
     fn opens_zamysel(folder: &Path) -> Self {
+        // Start the app without a screen, with:
         let mut cx = HeadlessAppContext::with_platform(
+            // the real letters,
             platform::current_platform(true).text_system(),
+            // the real pictures,
             Arc::new(Icons),
+            // and a way to draw that isn't shown.
             platform::current_headless_renderer,
         );
+        // In the app:
         cx.update(|cx| {
+            // Get the toolkit's ready-made pieces ready.
             gpui_kit::init(cx);
+            // Use our colours.
             set_theme(cx);
+            // Turn on the shortcuts.
             bind_keys(cx);
         });
+        // Use the folder as the library.
         let library = Library::new(folder);
+        // In the app,
         let window = cx
+            // open a window of the usual size,
             .open_window(size(px(1200.), px(820.)), |window, cx| {
+                // with Zamysel in it.
                 cx.new(|cx| Zamysel::new(library, window, cx))
             })
+            // Fail the test if that went wrong.
             .unwrap()
+            // Keep a simple handle on it.
             .into();
+        // Hand back our writer.
         Self { cx, window }
     }
 
+    // Does one thing, the way a person would.
     fn acts(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        // In the app,
         self.cx
+            // in the window:
             .update_window(self.window, |_, window, cx| {
+                // Draw the page first.
                 window.render_frame(cx);
+                // Do the thing.
                 act(window, cx);
+                // Draw what came of it.
                 window.render_frame(cx);
             })
+            // Fail the test if that went wrong.
             .unwrap();
+        // Let everything that it started finish.
         self.cx.run_until_parked();
     }
 
+    // Clicks something.
     fn clicks(&mut self, id: impl Into<ElementId>) {
+        // Take its name.
         let id = id.into();
+        // Click in the middle of it.
         self.acts(|window, cx| window.click(id, cx));
     }
 
+    // Right-clicks something.
     fn right_clicks(&mut self, id: impl Into<ElementId>) {
+        // Take its name.
         let id = id.into();
+        // Right-click in the middle of it.
         self.acts(|window, cx| window.right_click(id, cx));
     }
 
     /// Picks up `from` and stops over `to`: 0 is its top edge, 1 its bottom.
     fn drags(&mut self, from: impl Into<ElementId>, to: impl Into<ElementId>, down: f32) {
+        // Take both names.
         let (from, to) = (from.into(), to.into());
+        // In the window:
         self.acts(|window, cx| {
+            // Find where both of them are.
             let (from, to) = (window.find(from).bounds(), window.find(to).bounds());
+            // Work out how far down on the second one to let go.
             let to = point(to.center().x, to.top() + to.size.height * down);
+            // Drag from the first to there.
             window.drag(from.center(), to, cx);
         });
     }
 
+    // Types something.
     fn types(&mut self, text: &str) {
+        // Give the text to whatever has the cursor.
         self.acts(|window, cx| window.input(text, cx));
     }
 
+    // Presses a key.
     fn presses(&mut self, key: &str) {
+        // Press it.
         self.acts(|window, cx| window.press(key, cx));
     }
 
+    // Waits some seconds, without really waiting.
     fn waits(&mut self, seconds: u64) {
+        // Move the app's clock forward.
         self.cx.advance_clock(Duration::from_secs(seconds));
+        // Let everything that was due happen.
         self.cx.run_until_parked();
     }
 
+    // Tells whether something is on the page.
     fn sees(&mut self, id: impl Into<ElementId>) -> bool {
+        // Take its name.
         let id = id.into();
+        // Until we find it, the answer is no.
         let mut found = false;
+        // Look for it.
         self.acts(|window, _| found = window.try_find(id).is_some());
+        // Answer.
         found
     }
 
     /// The first and last rows of bright text, in points from the top.
     fn bright_rows(&mut self) -> (f32, f32) {
+        // Draw the page.
         self.acts(|_, _| {});
+        // Take a picture of it.
         let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // See how many dots there are to a point.
         let scale = picture.height() as f32 / 820.;
+        // Go through the picture
         let mut rows = picture
+            // row by row,
             .enumerate_rows()
+            // and keep the rows
             .filter(|(_, row)| {
+                // where, looking at each dot,
                 row.clone()
+                    // at least one is almost white.
                     .any(|(_, _, p)| p.0[..3].iter().all(|&c| c > 235))
             })
+            // Turn the row's number into points.
             .map(|(y, _)| y as f32 / scale);
+        // Take the first one.
         let first = rows.next().expect("some bright text");
+        // Hand back the first and the last.
         (first, rows.last().unwrap_or(first))
     }
 
     /// The bright paragraph is one line, in the middle of the window.
     fn line_is_in_the_middle(&mut self, when: &str) {
+        // Find the bright rows.
         let (top, bottom) = self.bright_rows();
+        // Check that this is true:
         assert!(
+            // They should be no taller than one line,
             bottom - top < 29.,
+            // or we say where they were.
             "{when}: one bright line, not {top} to {bottom}"
         );
+        // Work out their middle.
         let middle = (top + bottom) / 2.;
+        // Check that this is true:
         assert!(
+            // It should be in the middle of the window,
             (middle - 410.).abs() < 6.,
+            // or we say where it was.
             "{when}: the line is at {middle}"
         );
     }
 
+    // Scrolls by this much.
     fn scrolls(&mut self, by: f32) {
+        // In the window:
         self.acts(|window, cx| {
+            // Choose a place over the text.
             let position = point(px(600.), px(500.));
+            // Send it
             window.dispatch_event(
+                // the mouse,
                 PlatformInput::MouseMove(MouseMoveEvent {
+                    // moved to that place.
                     position,
+                    // Leave everything else as it normally is.
                     ..Default::default()
                 }),
+                // It needs the app too.
                 cx,
             );
+            // Send it
             window.dispatch_event(
+                // the scrolling,
                 PlatformInput::Scroll(ScrollEvent {
+                    // at that place,
                     position,
+                    // by this much, up or down.
                     delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    // Leave everything else as it normally is.
                     ..Default::default()
                 }),
+                // It needs the app too.
                 cx,
             );
         });
     }
 
+    // Saves a picture of the page.
     fn takes_picture(&mut self, name: &str) {
+        // Draw the page.
         self.acts(|_, _| {});
+        // Make sure that there is a folder for it.
         fs::create_dir_all("target/screenshots").unwrap();
+        // In the app,
         self.cx
+            // take the picture,
             .capture_screenshot(self.window)
+            // Fail the test if that went wrong.
             .unwrap()
+            // and save it under this name.
             .save(format!("target/screenshots/{name}.png"))
+            // Fail the test if that went wrong.
             .unwrap();
     }
 }
 
+// The test starts here.
 fn main() {
+    // Make a temporary folder that cleans itself up.
     let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
     let library = dir.path().join("Zamysel");
+    // The first project will be here.
     let book = library.join("The Clockmaker");
+    // A quick way to read its files.
     let read = |file: &str| fs::read_to_string(book.join(file)).unwrap();
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Save a picture called “1-first-time”.
     writer.takes_picture("1-first-time");
 
     // Cancelling makes nothing.
     writer.clicks("new-project");
+    // Type “Oops”.
     writer.types("Oops");
+    // Press Escape.
     writer.presses("escape");
+    // The window for the name should be gone.
     assert!(!writer.sees("create"), "Escape closes the window");
+    // Nothing should be on the disk yet.
     assert!(!library.exists());
 
     // Make a project and begin writing, without touching the mouse.
     writer.clicks("new-project");
+    // Type “The Clockmaker”.
     writer.types("The Clockmaker");
+    // Save a picture called “2-new-project”.
     writer.takes_picture("2-new-project");
+    // Press Enter.
     writer.presses("enter");
+    // Save a picture called “3-begin”.
     writer.takes_picture("3-begin");
+    // Type ““You told her,” Anna said. She had not taken off her coat.”.
     writer.types("“You told her,” Anna said. She had not taken off her coat.");
+    // Press Enter.
     writer.presses("enter");
+    // Press Enter.
     writer.presses("enter");
+    // Type this text.
     writer.types("Pyotr kept his eyes on the clock he was mending. There were eleven others on the wall behind him, and no two of them agreed.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Read the scene's file.
     let scene = read("Chapter 1/Scene 1.md");
+    // It starts as it should.
     assert!(scene.starts_with("“You told her,” Anna said."));
+    // It ends as it should, with every line.
     assert!(scene.ends_with("coat.\n\nPyotr kept his eyes on the clock he was mending. There were eleven others on the wall behind him, and no two of them agreed."));
 
     // Typing during a save is saved too.
     writer.types(" One");
+    // Wait 1 second.
     writer.waits(1);
+    // Type “ more.”.
     writer.types(" more.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The words typed last are there.
     assert!(read("Chapter 1/Scene 1.md").ends_with("agreed. One more."));
 
     // A second scene. Leaving straight after typing loses nothing.
     writer.types(" Last words.");
+    // Press Cmd-N, for a new one.
     writer.presses("cmd-n");
+    // They are there now.
     assert!(read("Chapter 1/Scene 1.md").ends_with("Last words."));
+    // Type “The kitchen was cold.”.
     writer.types("The kitchen was cold.");
+    // Click the first “scene”.
     writer.clicks(("scene", 0usize));
+    // The new scene has its own words.
     assert_eq!(read("Chapter 1/Scene 2.md"), "The kitchen was cold.");
+    // Type “ Back again.”.
     writer.types(" Back again.");
+    // Click “add-chapter”.
     writer.clicks("add-chapter");
+    // The first scene goes on where it was.
     assert!(read("Chapter 1/Scene 1.md").ends_with("Last words. Back again."));
+    // Type “Chapter two begins.”.
     writer.types("Chapter two begins.");
 
     // Rename the open scene by typing over its name.
     writer.clicks("scene-name");
+    // Press Cmd-A, to select everything.
     writer.presses("cmd-a");
+    // Type “Arrival”.
     writer.types("Arrival");
+    // Press Enter.
     writer.presses("enter");
+    // The new chapter's scene has its new name.
     assert_eq!(read("Chapter 2/Arrival.md"), "Chapter two begins.");
+    // Nothing is left under the old one.
     assert!(!book.join("Chapter 2/Scene 1.md").exists());
+    // Type “ It rained.”.
     writer.types(" It rained.");
 
     // The idea and notes, in the panel on the right.
     writer.clicks("idea");
+    // Type this text.
     writer.types("Anna confronts Pyotr for telling. She comes in angry, and leaves knowing it was her own fault.");
+    // Click “add-note”.
     writer.clicks("add-note");
+    // Type “Whose is the twelfth clock?”.
     writer.types("Whose is the twelfth clock?");
+    // Click “add-note”.
     writer.clicks("add-note");
+    // Type “Check: would the trams still be running this late?”.
     writer.types("Check: would the trams still be running this late?");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Read the notes for this scene.
     let notes = read("Scene notes/Chapter 2/Arrival.md");
+    // The idea comes first.
     assert!(notes.starts_with("## The idea\n\nAnna confronts Pyotr"));
+    // There are two notes.
     assert_eq!(notes.matches("## Note\n").count(), 2);
+    // Save a picture called “4-writing”.
     writer.takes_picture("4-writing");
 
     // Stats and Goals are folded until they're wanted.
     let settings = || read("zamysel.toml");
+    // A quick way to read them again.
     let scene_notes = || read("Scene notes/Chapter 2/Arrival.md");
+    // The goals are folded away.
     assert!(!writer.sees("scene-goal"));
+    // Click “stats”.
     writer.clicks("stats");
+    // Click “goals”.
     writer.clicks("goals");
+    // Click “scene-goal”.
     writer.clicks("scene-goal");
+    // Type “800”.
     writer.types("800");
+    // Click “project-goal”.
     writer.clicks("project-goal");
+    // Type “10000”.
     writer.types("10000");
+    // Click “deadline”.
     writer.clicks("deadline");
+    // Type “07/08/2027”.
     writer.types("07/08/2027");
+    // Press Enter.
     writer.presses("enter");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The scene's goal is with its notes.
     assert!(scene_notes().starts_with("## Goal\n\n800\n\n## The idea"));
+    // The project's goal is in its settings.
     assert!(settings().contains("goal = 10000"));
+    // So is the deadline.
     assert!(settings().contains("deadline = \"2027-08-07\""));
+    // Save a picture called “4b-goals”.
     writer.takes_picture("4b-goals");
     // Letters aren't a goal, so the old one stays. Clearing the field removes it.
     writer.clicks("scene-goal");
+    // Press Cmd-A, to select everything.
     writer.presses("cmd-a");
+    // Type “lots”.
     writer.types("lots");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The old goal is still there.
     assert!(scene_notes().starts_with("## Goal\n\n800\n\n## The idea"));
+    // Press Cmd-A, to select everything.
     writer.presses("cmd-a");
+    // Press Backspace.
     writer.presses("backspace");
+    // Press Enter.
     writer.presses("enter");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The goal is gone.
     assert!(!scene_notes().contains("## Goal"));
+    // Click “scene-goal”.
     writer.clicks("scene-goal");
+    // Type “800”.
     writer.types("800");
+    // Press Enter.
     writer.presses("enter");
     // The next scene has no goal of its own, and this one keeps its goal.
     writer.clicks(("scene", 0usize));
+    // Save a picture called “4c-no-goal”.
     writer.takes_picture("4c-no-goal");
+    // Type “ ”.
     writer.types(" ");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The other scene still has no notes.
     assert!(!book.join("Scene notes/Chapter 1").exists());
+    // Click the third “scene”.
     writer.clicks(("scene", 2usize));
+    // The first one still has its goal.
     assert!(scene_notes().starts_with("## Goal\n\n800"));
+    // Click “scene-goal”.
     writer.clicks("scene-goal");
+    // Press Enter.
     writer.presses("enter");
+    // Wait 2 seconds.
     writer.waits(2);
+    // It is still there.
     assert!(scene_notes().starts_with("## Goal\n\n800"));
+    // Click “goals”.
     writer.clicks("goals");
+    // Click “stats”.
     writer.clicks("stats");
 
     // Notes follow a rename, and stay with their own scene.
     writer.clicks("scene-name");
+    // Press Cmd-A, to select everything.
     writer.presses("cmd-a");
+    // Type “The Argument”.
     writer.types("The Argument");
+    // Press Enter.
     writer.presses("enter");
+    // Click the first “note”.
     writer.clicks(("note", 0usize));
+    // Press Cmd-Right, to go to the end of the line.
     writer.presses("cmd-right");
+    // Type “!”.
     writer.types("!");
+    // Click the first “scene”.
     writer.clicks(("scene", 0usize));
+    // The notes have moved with the scene.
     assert!(read("Scene notes/Chapter 2/The Argument.md").contains("clock?!"));
+    // Nothing is left at the old place.
     assert!(!book.join("Scene notes/Chapter 2/Arrival.md").exists());
+    // Check that this is true:
     assert!(
+        // The other scene should show none of them:
         !writer.sees(("note", 0usize)),
+        // each one has its own.
         "another scene has its own notes"
     );
+    // Looking at it didn't make any.
     assert!(!book.join("Scene notes/Chapter 1").exists());
+    // Click the third “scene”.
     writer.clicks(("scene", 2usize));
+    // Back at the first scene, both are there.
     assert!(writer.sees(("note", 1usize)));
+    // Click “scene-name”.
     writer.clicks("scene-name");
+    // Press Cmd-A, to select everything.
     writer.presses("cmd-a");
+    // Type “Arrival”.
     writer.types("Arrival");
+    // Press Enter.
     writer.presses("enter");
 
     // Another app changes the notes while they're open. Both are kept.
     let notes = book.join("Scene notes/Chapter 2/Arrival.md");
+    // Another app writes new notes.
     fs::write(&notes, "## Note\n\nFrom Obsidian.\n").unwrap();
+    // Click the first “note”.
     writer.clicks(("note", 0usize));
+    // Press Cmd-Right, to go to the end of the line.
     writer.presses("cmd-right");
+    // Type “?”.
     writer.types("?");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that this is true:
     assert!(
+        // Read the notes file:
         fs::read_to_string(&notes)
+            // Fail the test if that went wrong.
             .unwrap()
+            // the other app's words should still be there.
             .contains("From Obsidian.")
     );
+    // Work out where our own notes went.
     let ours = notes.with_file_name("Arrival (Zamysel copy).md");
+    // Read them.
     let ours_text = fs::read_to_string(&ours).unwrap();
+    // They have what we typed.
     assert!(ours_text.contains("twelfth clock?!?"), "{ours_text}");
     // Put things back for the rest of the story.
     writer.clicks(("scene", 0usize));
+    // Put ours back, for the rest of the test.
     fs::rename(&ours, &notes).unwrap();
+    // Click the third “scene”.
     writer.clicks(("scene", 2usize));
 
     // The panel closes, and stays closed next time.
     writer.clicks("toggle-panel");
+    // The panel should be gone.
     assert!(!writer.sees("scene-panel"));
 
     // Home shows it, and Carry on writing goes back to the same place.
     writer.clicks("home");
+    // Check that these two are the same:
     assert_eq!(
+        // The scene should have
         read("Chapter 2/Arrival.md"),
+        // the words typed without the panel.
         "Chapter two begins. It rained."
     );
+    // Save a picture called “5-home”.
     writer.takes_picture("5-home");
+    // Click “carry-on”.
     writer.clicks("carry-on");
+    // It is still closed.
     assert!(!writer.sees("scene-panel"));
+    // Click “toggle-panel”.
     writer.clicks("toggle-panel");
+    // Now it is open, with both notes.
     assert!(writer.sees(("note", 1usize)));
+    // Type “ It stopped.”.
     writer.types(" It stopped.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The words are safe.
     assert!(read("Chapter 2/Arrival.md").ends_with("It rained. It stopped."));
 
     // Another app edits the file while it's open here. Both versions are kept.
     fs::write(book.join("Chapter 2/Arrival.md"), "From Obsidian.").unwrap();
+    // Type “ Mine.”.
     writer.types(" Mine.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The other app's words are still there.
     assert_eq!(read("Chapter 2/Arrival.md"), "From Obsidian.");
+    // Ours are in a copy.
     assert!(read("Chapter 2/Arrival (Zamysel copy).md").ends_with("It stopped. Mine."));
+    // Save a picture called “6-copy”.
     writer.takes_picture("6-copy");
+    // The copy has the goal too.
     assert!(read("Scene notes/Chapter 2/Arrival (Zamysel copy).md").contains("## Goal\n\n800"));
+    // Read the copy's notes.
     let copied = read("Scene notes/Chapter 2/Arrival (Zamysel copy).md");
+    // They are the same as the first ones.
     assert_eq!(copied, read("Scene notes/Chapter 2/Arrival.md"));
+    // Click “home”.
     writer.clicks("home");
+    // We should be on the home page.
     assert!(writer.sees("carry-on"), "a copy doesn't stop you leaving");
 
     // The same, but leaving before the save has had time to notice.
     writer.clicks("carry-on");
+    // Another app changes the copy as well.
     fs::write(book.join("Chapter 2/Arrival (Zamysel copy).md"), "Again.").unwrap();
+    // Type “ Quick.”.
     writer.types(" Quick.");
+    // Click “home”.
     writer.clicks("home");
+    // We should be on the home page.
     assert!(writer.sees("carry-on"));
+    // The other app's words are still there.
     assert_eq!(read("Chapter 2/Arrival (Zamysel copy).md"), "Again.");
+    // Ours are in a second copy.
     assert!(read("Chapter 2/Arrival (Zamysel copy 2).md").ends_with("Mine. Quick."));
 
+    // Now test moving, renaming and deleting scenes.
     manages_scenes();
+    // Then typewriter mode.
     writes_in_typewriter_mode();
+    // Then tags.
     tags_scenes();
+    // Say that it all worked.
     println!("write_a_scene: ok");
 }
 
 /// Renames, reorders, deletes and brings back scenes and chapters.
 fn manages_scenes() {
+    // Make a temporary folder that cleans itself up.
     let dir = tempfile::tempdir().unwrap();
+    // Choose a folder to be the Trash.
     let trash = dir.path().join("Trash");
+    // Make it.
     fs::create_dir(&trash).unwrap();
     // SAFETY: nothing else is running that reads the environment.
     unsafe { std::env::set_var("ZAMYSEL_TRASH", &trash) };
+    // Keep the projects in a folder inside it.
     let library = dir.path().join("Zamysel");
+    // The project will be here.
     let book = library.join("Book");
+    // A quick way to read its files.
     let read = |file: &str| fs::read_to_string(book.join(file)).unwrap();
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
     writer.clicks("new-project");
+    // Type “Book”.
     writer.types("Book");
+    // Press Enter.
     writer.presses("enter");
+    // Type “First.”.
     writer.types("First.");
+    // Click “idea”.
     writer.clicks("idea");
+    // Type “An idea.”.
     writer.types("An idea.");
+    // Press Cmd-N, for a new one.
     writer.presses("cmd-n");
+    // Type “Second.”.
     writer.types("Second.");
+    // Click “add-chapter”.
     writer.clicks("add-chapter");
+    // Type “Third.”.
     writer.types("Third.");
+    // A quick way to see the order that was saved:
     let order = || -> Vec<String> {
+        // read the settings,
         let settings: toml::Table = read("zamysel.toml").parse().unwrap();
+        // find the order in them,
         let order = settings["order"].as_array().unwrap();
+        // and take each path
         order
+            // Go through them one at a time.
             .iter()
+            // as text.
             .map(|path| path.as_str().unwrap().into())
+            // Gather the results into a list.
             .collect()
     };
+    // Check that these two are the same:
     assert_eq!(
+        // The order should be
         order(),
         [
+            // the first scene,
             "Chapter 1/Scene 1.md",
+            // the second scene,
             "Chapter 1/Scene 2.md",
+            // and the other chapter's scene.
             "Chapter 2/Scene 1.md"
         ]
     );
 
     // Rename a scene that isn't open. Escape leaves it alone.
     writer.right_clicks(("scene", 0usize));
+    // Save a picture called “7-menu”.
     writer.takes_picture("7-menu");
+    // Press Escape.
     writer.presses("escape");
+    // The menu should be gone.
     assert!(!writer.sees("rename"));
+    // Right-click the first “scene”.
     writer.right_clicks(("scene", 0usize));
+    // Click “rename”.
     writer.clicks("rename");
+    // Type “No”.
     writer.types("No");
+    // Press Escape.
     writer.presses("escape");
+    // Right-click the first “scene”.
     writer.right_clicks(("scene", 0usize));
+    // Click “rename”.
     writer.clicks("rename");
+    // Save a picture called “8-rename”.
     writer.takes_picture("8-rename");
+    // Type “Arrival”.
     writer.types("Arrival");
+    // Press Enter.
     writer.presses("enter");
+    // The scene has its new name.
     assert_eq!(read("Chapter 1/Arrival.md"), "First.");
+    // Its notes have moved with it.
     assert!(read("Scene notes/Chapter 1/Arrival.md").contains("An idea."));
 
     // Rename the open scene, then its chapter. Typing goes on being saved.
     writer.types(" More.");
+    // Right-click the third “scene”.
     writer.right_clicks(("scene", 2usize));
+    // Click “rename”.
     writer.clicks("rename");
+    // Type “The Letter”.
     writer.types("The Letter");
+    // Press Enter.
     writer.presses("enter");
+    // Type “ And more.”.
     writer.types(" And more.");
+    // Right-click “chapter Chapter 2”.
     writer.right_clicks("chapter Chapter 2");
+    // Click “rename”.
     writer.clicks("rename");
+    // Type “Winter”.
     writer.types("Winter");
+    // Press Enter.
     writer.presses("enter");
+    // Type “ Still.”.
     writer.types(" Still.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that these two are the same:
     assert_eq!(
+        // The scene in the renamed chapter should have
         read("Winter/The Letter.md"),
+        // everything that was typed.
         "Third. More. And more. Still."
     );
+    // The old chapter's folder is gone.
     assert!(!book.join("Chapter 2").exists());
 
     // Drag the open scene to the top half of the first scene.
     writer.drags(("scene", 2usize), ("scene", 0usize), 0.2);
+    // Check that these two are the same:
     assert_eq!(
+        // The order should be
         order(),
         [
+            // the moved scene,
             "Chapter 1/The Letter.md",
+            // the one it was put above,
             "Chapter 1/Arrival.md",
+            // and the last one.
             "Chapter 1/Scene 2.md"
         ]
     );
+    // Type “ Moved.”.
     writer.types(" Moved.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The new words are in the moved scene.
     assert!(read("Chapter 1/The Letter.md").ends_with("Still. Moved."));
+    // Check that these two are the same:
     assert_eq!(
+        // The other scene should still have
         read("Chapter 1/Arrival.md"),
+        // only its own words,
         "First.",
+        // or we saved in the wrong file.
         "only the open scene changed"
     );
     // And below the last one.
     writer.drags(("scene", 1usize), ("scene", 2usize), 0.8);
+    // Check that these two are the same:
     assert_eq!(
+        // The order should be
         order(),
         [
+            // the first scene as before,
             "Chapter 1/The Letter.md",
+            // and the other two,
             "Chapter 1/Scene 2.md",
+            // the other way round.
             "Chapter 1/Arrival.md"
         ]
     );
 
     // Delete the open scene straight after typing, then undo.
     writer.types(" Last.");
+    // Right-click the first “scene”.
     writer.right_clicks(("scene", 0usize));
+    // Click “delete”.
     writer.clicks("delete");
+    // Save a picture called “9-deleted”.
     writer.takes_picture("9-deleted");
+    // It is gone from the order.
     assert_eq!(order(), ["Chapter 1/Scene 2.md", "Chapter 1/Arrival.md"]);
+    // Work out where it is in the Trash.
     let in_trash = trash.join("The Letter/Chapter 1/The Letter.md");
+    // Check that this is true:
     assert!(
+        // Read it there:
         fs::read_to_string(in_trash)
+            // Fail the test if that went wrong.
             .unwrap()
+            // the last words should be in it.
             .ends_with("Moved. Last.")
     );
+    // Type “ Here.”.
     writer.types(" Here.");
+    // Click “undo”.
     writer.clicks("undo");
+    // The words went into the scene that opened instead.
     assert_eq!(read("Chapter 1/Scene 2.md"), "Second. Here.");
+    // The deleted scene is first again.
     assert_eq!(order()[0], "Chapter 1/The Letter.md");
+    // Type “ Back.”.
     writer.types(" Back.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The new words are in it.
     assert!(read("Chapter 1/The Letter.md").ends_with("Moved. Last. Back."));
 
     // The message goes by itself, and the last chapter can't be deleted.
     writer.right_clicks(("scene", 2usize));
+    // Click “delete”.
     writer.clicks("delete");
+    // The message is there.
     assert!(writer.sees("undo"));
+    // Wait 11 seconds.
     writer.waits(11);
+    // The message is gone.
     assert!(!writer.sees("undo"));
+    // Right-click “chapter Chapter 1”.
     writer.right_clicks("chapter Chapter 1");
+    // Click “delete”.
     writer.clicks("delete");
+    // Two scenes are left.
     assert_eq!(order().len(), 2);
 
     // Delete a whole chapter while writing in it.
     writer.clicks("add-chapter");
+    // Type “Other.”.
     writer.types("Other.");
+    // Right-click “chapter Chapter 2”.
     writer.right_clicks("chapter Chapter 2");
+    // Click “delete”.
     writer.clicks("delete");
+    // The chapter's folder is gone.
     assert!(!book.join("Chapter 2").exists());
+    // Type “ Safe.”.
     writer.types(" Safe.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // The words typed after that are safe.
     assert!(read("Chapter 1/Scene 2.md").ends_with("Here. Safe."));
+    // Check that this is true:
     assert!(
+        // The folder should still be gone:
         !book.join("Chapter 2").exists(),
+        // saving mustn't bring it back.
         "a deleted scene stays deleted"
     );
 }
 
 /// The current line stays in the middle, and only its paragraph is bright.
 fn writes_in_typewriter_mode() {
+    // Make a temporary folder that cleans itself up.
     let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
     let library = dir.path().join("Zamysel");
+    // The scene will be here.
     let scene = library.join("Book/Chapter 1/Scene 1.md");
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
     writer.clicks("new-project");
+    // Type “Book”.
     writer.types("Book");
+    // Press Enter.
     writer.presses("enter");
+    // Press Cmd-Shift-T, for typewriter mode.
     writer.presses("cmd-shift-t");
+    // Typewriter mode is on.
     assert!(writer.sees("typewriter"));
+    // Check that this is true:
     assert!(
+        // Neither panel should be there,
         !writer.sees("add-scene") && !writer.sees("idea"),
+        // as only the text is shown.
         "both panels hide"
     );
+    // Type “The first line.”.
     writer.types("The first line.");
+    // The first line is in the middle.
     writer.line_is_in_the_middle("at the start");
 
     // A scene much taller than the window.
     let long = "She counted the clocks again, and got twelve. ".repeat(6);
+    // Do this 12 times:
     for _ in 0..12 {
+        // Press Enter.
         writer.presses("enter");
+        // Type this text.
         writer.types(&long);
     }
+    // Press Enter.
     writer.presses("enter");
+    // Type “The last line.”.
     writer.types("The last line.");
+    // The last line is in the middle.
     writer.line_is_in_the_middle("at the end");
+    // Press Cmd-Up, to go to the start.
     writer.presses("cmd-up");
+    // The first line is in the middle again.
     writer.line_is_in_the_middle("back at the start");
+    // Press the down arrow.
     writer.presses("down");
+    // Find the bright rows.
     let (top, bottom) = writer.bright_rows();
+    // Check that this is true:
     assert!(
+        // They should start at the middle and be more than one line,
         top > 395. && bottom - top > 60.,
+        // as the whole paragraph is bright.
         "a whole paragraph is bright: {top} to {bottom}"
     );
+    // Press Cmd-Down, to go to the end.
     writer.presses("cmd-down");
+    // The last line is in the middle again.
     writer.line_is_in_the_middle("back at the end");
 
     // Scrolling by hand works, and stops at the ends. Writing comes back.
     writer.scrolls(200.);
+    // Find where the bright rows start.
     let (top, _) = writer.bright_rows();
+    // They moved down with the scrolling.
     assert!((top - 602.).abs() < 12., "scrolled down to {top}");
+    // Scroll much too far the other way.
     writer.scrolls(-9000.);
+    // The text stops at its last line.
     writer.line_is_in_the_middle("scrolled to the end");
+    // Scroll back a little.
     writer.scrolls(150.);
+    // Type “!”.
     writer.types("!");
+    // Typing brings the line back to the middle.
     writer.line_is_in_the_middle("writing after scrolling");
 
     // Clicking doesn't move the text.
     writer.acts(|window, cx| {
+        // Find the middle of the page.
         let middle = window.find("typewriter").bounds().size.center();
+        // Click a little above it.
         window.click_at("typewriter", middle - point(px(0.), px(120.)), cx);
     });
+    // Find the bright rows.
     let (top, bottom) = writer.bright_rows();
+    // Check that this is true:
     assert!(
+        // They should be higher up,
         top < 330. && bottom < 400.,
+        // where the click was.
         "the paragraph clicked is bright: {top} to {bottom}"
     );
+    // Press Cmd-Down, to go to the end.
     writer.presses("cmd-down");
+    // Save a picture called “11-typewriter”.
     writer.takes_picture("11-typewriter");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that this is true:
     assert!(
+        // Read the scene:
         fs::read_to_string(&scene)
+            // Fail the test if that went wrong.
             .unwrap()
+            // it should end with what was typed.
             .ends_with("The last line.!")
     );
 
     // It's remembered, and the same keys turn it off.
     writer.presses("cmd-shift-h");
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Click “carry-on”.
     writer.clicks("carry-on");
+    // The line is in the middle straight away.
     writer.line_is_in_the_middle("opened again");
+    // Press Cmd-Shift-T, for typewriter mode.
     writer.presses("cmd-shift-t");
+    // Both panels are back.
     assert!(writer.sees("add-scene") && writer.sees("idea"));
+    // Type “ More.”.
     writer.types(" More.");
+    // Save a picture called “12-typewriter-off”.
     writer.takes_picture("12-typewriter-off");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that this is true:
     assert!(
+        // Read the scene:
         fs::read_to_string(&scene)
+            // Fail the test if that went wrong.
             .unwrap()
+            // it should end with what was typed.
             .ends_with("The last line.! More.")
     );
 }
 
 /// Adds and removes tags, and finds the scenes that have one.
 fn tags_scenes() {
+    // Make a temporary folder that cleans itself up.
     let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
     let library = dir.path().join("Zamysel");
+    // The project will be here.
     let book = library.join("Book");
+    // A quick way to read a scene's notes,
     let notes =
+        // or nothing if there aren't any.
         |file: &str| fs::read_to_string(book.join("Scene notes").join(file)).unwrap_or_default();
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
     writer.clicks("new-project");
+    // Type “Book”.
     writer.types("Book");
+    // Press Enter.
     writer.presses("enter");
+    // Type “One.”.
     writer.types("One.");
+    // There should be no tag button yet.
     assert!(!writer.sees("all-tags"), "no button until there are tags");
 
     // Several in a row, then Escape goes back to the story.
     writer.clicks("add-tag");
+    // Type “needs work”.
     writer.types("needs work");
+    // Press Enter.
     writer.presses("enter");
+    // Type “Anna, clocks”.
     writer.types("Anna, clocks");
+    // Press Enter.
     writer.presses("enter");
+    // Press Escape.
     writer.presses("escape");
+    // Type “ More.”.
     writer.types(" More.");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that these two are the same:
     assert_eq!(
+        // The first scene's notes should have
         notes("Chapter 1/Scene 1.md"),
+        // the three tags, on one line.
         "## Tags\n\nneeds work, Anna, clocks\n"
     );
+    // Check that these two are the same:
     assert_eq!(
+        // The scene itself should have
         fs::read_to_string(book.join("Chapter 1/Scene 1.md")).unwrap(),
+        // only the story, and no tags.
         "One. More."
     );
 
     // In another scene, Enter picks the tag that's already used, however it's
     // typed. The arrow keys reach the new one.
     writer.presses("cmd-n");
+    // Type “Two.”.
     writer.types("Two.");
+    // Click “add-tag”.
     writer.clicks("add-tag");
+    // Type “ANN”.
     writer.types("ANN");
+    // Save a picture called “13-adding-a-tag”.
     writer.takes_picture("13-adding-a-tag");
+    // Press Enter.
     writer.presses("enter");
+    // Type “clock”.
     writer.types("clock");
+    // Press the down arrow.
     writer.presses("down");
+    // Press Enter.
     writer.presses("enter");
+    // Type “cl”.
     writer.types("cl");
+    // Click the first “suggestion”.
     writer.clicks(("suggestion", 0usize));
+    // Type “half typed”.
     writer.types("half typed");
+    // Click “add-note”.
     writer.clicks("add-note");
+    // Wait 2 seconds.
     writer.waits(2);
+    // Check that these two are the same:
     assert_eq!(
+        // The second scene's notes should have
         notes("Chapter 1/Scene 2.md"),
+        // its three tags, and not the half-typed one.
         "## Tags\n\nAnna, clock, clocks\n"
     );
 
     // Only the scenes with a tag. Chapters without any go.
     writer.clicks("add-chapter");
+    // Type “Three.”.
     writer.types("Three.");
+    // Click “add-tag”.
     writer.clicks("add-tag");
+    // Type “needs”.
     writer.types("needs");
+    // Press Enter.
     writer.presses("enter");
+    // Press Enter.
     writer.presses("enter");
+    // Click the first “tag”.
     writer.clicks(("tag", 0usize));
+    // Both scenes with the tag are there.
     assert!(writer.sees(("scene", 0usize)) && writer.sees(("scene", 2usize)));
+    // The one without it isn't.
     assert!(!writer.sees(("scene", 1usize)));
+    // Save a picture called “14-one-tag”.
     writer.takes_picture("14-one-tag");
+    // Right-click “chapter Chapter 1”.
     writer.right_clicks("chapter Chapter 1");
+    // There should be no menu for a chapter now.
     assert!(!writer.sees("delete"), "it would delete a hidden scene");
+    // Try to drag a scene.
     writer.drags(("scene", 0usize), ("scene", 2usize), 0.8);
+    // Check that this is true:
     assert!(
+        // It should still be where it was,
         book.join("Chapter 1/Scene 1.md").exists(),
+        // as dragging is off.
         "dragging is off"
     );
+    // Click “shown-tag”.
     writer.clicks("shown-tag");
+    // Type “ Found.”.
     writer.types(" Found.");
+    // The hidden scene is back.
     assert!(writer.sees(("scene", 1usize)));
 
     // Any tag can be found from the list of them all.
     writer.clicks("all-tags");
+    // The list of tags is open.
     assert!(writer.sees(("all-tags", 0usize)));
+    // Save a picture called “15-all-tags”.
     writer.takes_picture("15-all-tags");
+    // Press Escape.
     writer.presses("escape");
+    // The list is closed.
     assert!(!writer.sees(("all-tags", 0usize)));
+    // Click “all-tags”.
     writer.clicks("all-tags");
+    // Click the first “all-tags”.
     writer.clicks(("all-tags", 0usize));
+    // The list is closed, and the scene without the tag is hidden.
     assert!(!writer.sees(("all-tags", 0usize)) && !writer.sees(("scene", 2usize)));
+    // The two with it are there.
     assert!(writer.sees(("scene", 0usize)) && writer.sees(("scene", 1usize)));
 
     // A new scene has no tags, so all the scenes come back.
     writer.presses("cmd-n");
+    // Every scene is back.
     assert!(!writer.sees("shown-tag") && writer.sees(("scene", 2usize)));
 
     // Taking a tag off its last scene ends the search. The rest stay.
     writer.clicks(("scene", 1usize));
+    // Click the second “tag”.
     writer.clicks(("tag", 1usize));
+    // Only some scenes are shown.
     assert!(writer.sees("shown-tag"));
+    // Click the second “remove-tag”.
     writer.clicks(("remove-tag", 1usize));
+    // All of them are shown again.
     assert!(!writer.sees("shown-tag"));
+    // Wait 2 seconds.
     writer.waits(2);
+    // The tag is gone from the file, and the others are still there.
     assert_eq!(notes("Chapter 1/Scene 2.md"), "## Tags\n\nAnna, clocks\n");
 
     // They're there next time, and follow a scene to its new name.
     writer.right_clicks(("scene", 1usize));
+    // Click “rename”.
     writer.clicks("rename");
+    // Type “The Shop”.
     writer.types("The Shop");
+    // Press Enter.
     writer.presses("enter");
+    // Press Cmd-Shift-H, to go home.
     writer.presses("cmd-shift-h");
+    // Open Zamysel with that library.
     let mut writer = Writer::opens_zamysel(&library);
+    // Click “carry-on”.
     writer.clicks("carry-on");
+    // The scene has two tags, and no more.
     assert!(writer.sees(("tag", 1usize)) && !writer.sees(("tag", 2usize)));
+    // They are in the file with the new name.
     assert_eq!(notes("Chapter 1/The Shop.md"), "## Tags\n\nAnna, clocks\n");
 }

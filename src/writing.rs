@@ -1,66 +1,104 @@
 //! The writing page: the project's scenes on the left, the open scene in the middle.
 
+// Borrow these from Rust itself:
 use std::{
+    // a list where nothing is in twice,
     collections::HashSet,
+    // places on the disk,
     path::{Path, PathBuf},
+    // ways to share something safely between two jobs,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    // and lengths of time.
     time::Duration,
 };
 
+// Borrow these from the toolkit that draws the app:
 use gpui_kit::{
+    // its ready-made pieces:
     component::{
+        // finding places in a text,
         RopeExt as _,
+        // the boxes to type in, and news from them,
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
     },
+    // its everyday building tools,
     prelude::*,
+    // and everything else at its top level.
     *,
 };
 
+// Borrow these from our own files:
 use crate::{
+    // the goals,
     goals::{self, Goals},
+    // what goes on in the scene list,
     manage::{Dragged, Item, Landing, Managing},
+    // a scene's notes,
     notes::SceneNotes,
+    // the panel on the right, and what it tells us,
     panel::{Changed, ScenePanel, TagClicked, TagsDone},
+    // the stats and goals, and what they tell us,
     progress::{Numbers, Progress, ProgressEvent},
+    // numbers with commas,
     project::with_commas,
+    // the counts for a scene,
     stats::Stats,
+    // the storage code,
     store::{self, OpenProject, Scene, SceneFile},
+    // our colours and shared pieces,
     style::*,
+    // the rules for tags,
     tags,
+    // and typewriter mode.
     typewriter::Typewriter,
 };
 
+// Takes a shared file, so that nobody else can use it at the same time.
 fn lock(file: &Mutex<SceneFile>) -> MutexGuard<'_, SceneFile> {
+    // Wait for our turn, even if another job broke while it had the file.
     file.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Words reach the disk at most this long after they're typed.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
+// How long to wait after a save that failed: 5 seconds.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 /// Asks the app to go back to the home page.
 pub struct HomeRequested;
 
+// Let the writing page send that message.
 impl EventEmitter<HomeRequested> for WritingPage {}
 
+// The page where the writing happens.
 pub struct WritingPage {
+    // The project that is open.
     pub(crate) project: OpenProject,
+    // Which scene is open, counting from 0.
     pub(crate) current: usize,
     /// Chapters folded shut in the sidebar.
     pub(crate) folded: HashSet<String>,
+    // What is going on in the scene list.
     pub(crate) managing: Managing,
+    // A message to show, if there is one.
     pub(crate) notice: Option<String>,
+    // What typewriter mode has to remember.
     pub(crate) typewriter: Typewriter,
     /// Only scenes with this tag are in the sidebar.
     shown_tag: Option<String>,
     /// The list of all tags is open.
     pub(crate) listing_tags: bool,
+    // The open scene, with its boxes.
     scene: OpenScene,
+    // The counts for it.
     stats: Stats,
+    // The stats and goals at the bottom of the panel.
     progress: Entity<Progress>,
+    // Keeps us listening to them.
     _progress_events: Subscription,
     /// Counts every save asked for, so an old one can't replace a new one.
     revision: u64,
+    // Whether the last save failed.
     save_failed: bool,
     /// The scene was renamed or became a copy, so the name at the top is out of date.
     pub(crate) name_is_old: bool,
@@ -70,256 +108,428 @@ pub struct WritingPage {
     saving: Option<Task<()>>,
 }
 
+// The scene that is open.
 struct OpenScene {
     /// Shared with the background save.
     file: Arc<Mutex<SceneFile>>,
+    // The box the story is typed in.
     editor: Entity<TextareaState>,
+    // The box the scene's name is typed in.
     name: Entity<InputState>,
+    // The panel on the right.
     panel: Entity<ScenePanel>,
+    // The file with the notes, shared in the same way.
     notes_file: Arc<Mutex<SceneFile>>,
     /// Where the notes should be. If saving put them elsewhere, it made a copy.
     notes_path: PathBuf,
+    // Keeps us listening to all of these.
     _events: [Subscription; 6],
 }
 
 /// Where the open scene was before a change to the project.
 pub(crate) struct OpenFile {
+    // Where its file was.
     path: PathBuf,
+    // Where its notes were.
     notes: PathBuf,
 }
 
 /// Everything read from disk for a scene, before any of it is shown.
 struct Files {
+    // The scene's name.
     name: String,
+    // The file with the story.
     file: SceneFile,
+    // The story.
     text: String,
+    // The file with the notes.
     notes_file: SceneFile,
+    // The notes, taken apart.
     notes: SceneNotes,
+    // Where the notes are.
     notes_path: PathBuf,
 }
 
+// How these are read.
 impl Files {
+    // Reads everything for one scene.
     fn read(project: &OpenProject, scene: &Scene) -> store::Result<Self> {
+        // Open the story, or stop if that fails.
         let (file, text) = SceneFile::open(project.full_path(scene))?;
+        // Work out where the notes are.
         let notes_path = project.notes_path(scene);
+        // Open the notes, or start new ones.
         let (notes_file, notes) = SceneFile::open_or_new(notes_path.clone());
+        // Hand it all back:
         Ok(Self {
+            // the name,
             name: scene.name().into(),
+            // the story's file,
             file,
+            // the story,
             text,
+            // the notes' file,
             notes_file,
+            // the notes, taken apart,
             notes: SceneNotes::parse(&notes),
+            // and where they are.
             notes_path,
         })
     }
 }
 
+// How an open scene is made.
 impl OpenScene {
+    // Makes the boxes for a scene that has been read.
     fn new(files: Files, window: &mut Window, cx: &mut Context<WritingPage>) -> Self {
+        // Take the files apart into:
         let Files {
+            // the name,
             name,
+            // the story's file,
             file,
+            // the story,
             text,
+            // the notes' file,
             notes_file,
+            // the notes,
             notes,
+            // and where they are.
             notes_path,
+            // All of it comes from what we read.
         } = files;
+        // Make the box for the story:
         let editor = cx.new(|cx| {
+            // An empty one says “Begin…”.
             let mut editor = TextareaState::new(window, cx).placeholder("Begin…");
+            // Put the story in.
             editor.set_value(text, window, cx);
             // Carry on from the end, where the writing stopped.
             let end = editor.text().offset_to_position(editor.text().len());
+            // Put the cursor at that place.
             editor.set_cursor_position(end, window, cx);
+            // Hand back the box.
             editor
         });
+        // Make the box for the name.
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        // Make the panel on the right.
         let panel = cx.new(|cx| ScenePanel::new(notes, window, cx));
+        // Listen to all of them:
         let events = [
+            // when something happens to the story,
             cx.subscribe(&editor, |page, _, event, cx| {
+                // and the text has changed:
                 if matches!(event, InputEvent::Change) {
+                    // In typewriter mode, follow the cursor.
                     page.follow_cursor();
+                    // Save soon.
                     page.changed(cx);
                 }
             }),
+            // When the editor changes in any way, like the cursor moving:
             cx.observe(&editor, |page, _, cx| {
                 // The paragraph with the cursor in it may have changed.
                 if page.project.typewriter() {
+                    // Ask for this to be drawn again.
                     cx.notify();
                 }
             }),
+            // When something in the panel changes:
             cx.subscribe(&panel, |page, _, _: &Changed, cx| {
+                // Bring the tags up to date.
                 page.refresh_tags(cx);
+                // Save soon.
                 page.changed(cx);
             }),
+            // When a tag is clicked:
             cx.subscribe_in(&panel, window, |page, _, TagClicked(tag), window, cx| {
+                // show only its scenes, or all of them again.
                 page.show_tag(tag, window, cx)
             }),
+            // When the writer is done with tags:
             cx.subscribe_in(&panel, window, |page, _, _: &TagsDone, window, cx| {
+                // put the cursor back in the story.
                 page.focus_editor(window, cx)
             }),
+            // When something happens to the name:
             cx.subscribe_in(&name, window, |page, _, event, window, cx| match event {
+                // If it was Enter:
                 InputEvent::PressEnter { .. } => {
+                    // Use the new name.
                     page.rename(window, cx);
+                    // Put the cursor back in the story.
                     page.focus_editor(window, cx);
                 }
+                // If the writer clicked somewhere else:
                 InputEvent::Blur => {
+                    // Use the new name.
                     page.rename(window, cx);
                 }
+                // Ignore anything else.
                 _ => {}
             }),
         ];
+        // Make a new one with:
         Self {
+            // the story's file, ready to be shared,
             file: Arc::new(Mutex::new(file)),
+            // the box for the story,
             editor,
+            // the box for the name,
             name,
+            // the panel,
             panel,
+            // the notes' file, ready to be shared,
             notes_file: Arc::new(Mutex::new(notes_file)),
+            // where the notes are,
             notes_path,
+            // Go on listening for news from it.
             _events: events,
         }
     }
 
+    // Takes the story's file for a moment.
     fn file(&self) -> MutexGuard<'_, SceneFile> {
+        // Wait for our turn with it.
         lock(&self.file)
     }
 
+    // Takes the notes' file for a moment.
     fn notes_file(&self) -> MutexGuard<'_, SceneFile> {
+        // Wait for our turn with it.
         lock(&self.notes_file)
     }
 }
 
+// What the writing page can do.
 impl WritingPage {
+    // Opens a project and makes its page.
     pub fn open(folder: &Path, window: &mut Window, cx: &mut App) -> store::Result<Entity<Self>> {
+        // Open the project, or stop if that fails.
         let mut project = OpenProject::open(folder)?;
+        // Find the scene that was open last.
         let current = project.last_scene();
+        // Read that scene, or stop if that fails.
         let files = Files::read(&project, &project.scenes[current])?;
+        // Count what is in it.
         let stats = Stats::of(&files.text);
+        // Remember how many words it has.
         project.scenes[current].words = stats.words;
+        // Make the page:
         Ok(cx.new(|cx| {
+            // Gather the numbers to show.
             let numbers = numbers(&project, stats);
+            // Gather the goals:
             let goals = Goals {
+                // the scene's goal is with its notes,
                 scene: files.notes.goal,
+                // and the others are with the project.
                 ..project.goals()
             };
+            // Make the stats and goals.
             let progress = cx.new(|cx| Progress::new(numbers, goals, window, cx));
+            // Listen to them:
             let progress_events = cx.subscribe_in(
+                // this is who we listen to,
                 &progress,
+                // the window,
                 window,
+                // and this is what we do:
                 |page: &mut Self, _, event, window, cx| match event {
+                    // If a goal was changed:
                     ProgressEvent::GoalsChanged(goals) => {
+                        // Give the new goals to the project.
                         page.project.set_goals(*goals);
+                        // In the open scene,
                         page.scene
+                            // in its panel,
                             .panel
+                            // keep the scene's own goal.
                             .update(cx, |panel, _| panel.set_goal(goals.scene));
+                        // Save soon.
                         page.changed(cx);
                     }
+                    // If the writer is done, put the cursor back in the story.
                     ProgressEvent::Done => page.focus_editor(window, cx),
                 },
             );
+            // Put the page together:
             let mut page = Self {
+                // the open scene,
                 scene: OpenScene::new(files, window, cx),
+                // its counts,
                 stats,
+                // the stats and goals,
                 progress,
+                // our way of listening to them,
                 _progress_events: progress_events,
+                // the project,
                 project,
+                // which scene is open,
                 current,
+                // no chapters folded,
                 folded: HashSet::new(),
+                // nothing going on in the list,
                 managing: Managing::default(),
+                // no message,
                 notice: None,
+                // nothing for typewriter mode to remember yet,
                 typewriter: Typewriter::default(),
+                // every scene shown,
                 shown_tag: None,
+                // the list of tags closed,
                 listing_tags: false,
+                // no saves yet,
                 revision: 0,
+                // so none that failed,
                 save_failed: false,
+                // the right name at the top,
                 name_is_old: false,
+                // nothing to save,
                 unsaved: false,
+                // and no save running.
                 saving: None,
             };
+            // Tell the panel which tags there are.
             page.refresh_tags(cx);
+            // Hand back the page.
             page
         }))
     }
 
     /// The scenes changed, so the numbers and tags may have too.
     pub(crate) fn show_progress(&mut self, cx: &mut Context<Self>) {
+        // Bring the tags up to date.
         self.refresh_tags(cx);
+        // Gather the numbers to show.
         let numbers = numbers(&self.project, self.stats);
+        // In the stats and goals,
         self.progress
+            // show them.
             .update(cx, |progress, cx| progress.show(numbers, cx));
     }
 
     /// Shares the open scene's tags with the scene list, and all the tags with
     /// the panel.
     fn refresh_tags(&mut self, cx: &mut Context<Self>) {
+        // Take another handle on the panel.
         let panel = self.scene.panel.clone();
+        // Copy the open scene's tags into the list of scenes.
         self.project.scenes[self.current].tags = panel.read(cx).tags().to_vec();
+        // Count all the tags.
         let all = self.all_tags();
         // Show every scene again once none have the tag.
         let shown = self.shown_tag.take();
+        // Keep the chosen tag only if some scene still has it.
         self.shown_tag = shown.filter(|tag| all.iter().any(|(other, _)| tags::same(other, tag)));
+        // Make a copy of it for the panel.
         let shown = self.shown_tag.clone();
+        // Give both to the panel.
         panel.update(cx, |panel, cx| panel.show_tags(all, shown, cx));
+        // Ask for this to be drawn again.
         cx.notify();
     }
 
+    // Finds every tag in the project, with how many scenes have it.
     fn all_tags(&self) -> Vec<(String, usize)> {
+        // Count the tags of every scene.
         tags::count(self.project.scenes.iter().map(|scene| &scene.tags[..]))
     }
 
     /// Shows only the scenes with a tag, or every scene if it's already on.
     fn show_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // See if this tag is chosen already.
         let on = self.shown_tag.as_ref().is_some_and(|t| tags::same(t, tag));
+        // If it is, choose none. If not, choose it.
         self.shown_tag = (!on).then(|| tag.to_string());
+        // Close the list of tags.
         self.listing_tags = false;
+        // Bring everything up to date.
         self.refresh_tags(cx);
+        // Put the cursor back in the story.
         self.focus_editor(window, cx);
     }
 
+    // Puts the cursor in the story.
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // In the open scene,
         self.scene
+            // in the box for the story,
             .editor
+            // put the cursor.
             .update(cx, |editor, cx| editor.focus(window, cx));
     }
 
+    // Something was typed, so it has to be saved.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        // Remember that there is something to save.
         self.unsaved = true;
+        // Save in a moment.
         self.save_soon(SAVE_EVERY, cx);
     }
 
     /// Saves in the background, so that typing never waits for the disk.
     /// Changes made while a save is waiting are included in it.
     fn save_soon(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        // If a save is waiting already:
         if self.saving.is_some() {
+            // Stop here.
             return;
         }
+        // Start a job beside everything else:
         self.saving = Some(cx.spawn(async move |page, cx| {
+            // Wait a little.
             cx.background_executor().timer(wait).await;
+            // Then take what we need from the page:
             let Ok((file, text, notes_file, notes, revision)) = page.update(cx, |page, cx| {
+                // What we take now counts as saved.
                 page.unsaved = false;
+                // Give this save the next number.
                 page.revision += 1;
+                // Look at the open scene.
                 let scene = &page.scene;
                 (
+                    // Take the story's file,
                     scene.file.clone(),
+                    // the story as it is now,
                     scene.editor.read(cx).text().clone(),
+                    // the notes' file,
                     scene.notes_file.clone(),
+                    // the notes, if they have changed,
                     scene.panel.read(cx).to_save(cx),
+                    // and this save's number.
                     page.revision,
                 )
             }) else {
+                // If the page is gone by now:
+                // Stop here.
                 return;
             };
+            // Do the slow part away from the screen, so typing stays smooth:
             let (result, stats) = cx
+                // start a job in the background,
                 .background_spawn(async move {
+                    // turn the story into plain text,
                     let text = text.to_string();
+                    // save it and the notes,
                     let result = save_both(&file, &text, &notes_file, notes, revision);
+                    // and count what is in it.
                     (result, Stats::of(&text))
                 })
+                // Wait until that is done.
                 .await;
+            // Then, if the page is still there:
             let _ = page.update(cx, |page, cx| {
+                // No save is running any more.
                 page.saving = None;
+                // Look at how it went. If it failed:
                 if !page.after_save(result, stats, cx) {
+                    // try again a little later.
                     page.save_soon(TRY_AGAIN_AFTER, cx);
                 } else if page.unsaved {
+                    // If more was typed in the meantime:
+                    // save that too.
                     page.save_soon(SAVE_EVERY, cx);
                 }
             });
@@ -328,201 +538,331 @@ impl WritingPage {
 
     /// Gets ready to leave the scene. Returns false if it isn't safe to yet.
     pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Use the name being typed, and save. Both have to work.
         self.rename(window, cx) && self.save_now(cx)
     }
 
     /// Saves straight away. Returns false if the words aren't safe yet.
     pub fn save_now(&mut self, cx: &mut Context<Self>) -> bool {
+        // Forget any save that is waiting, as we do it now.
         self.saving = None;
+        // Give this save the next number.
         self.revision += 1;
+        // Take the story.
         let text = self.scene.editor.read(cx).value();
+        // Take the notes, if they have changed.
         let notes = self.scene.panel.read(cx).to_save(cx);
+        // Take both files.
         let (file, notes_file) = (&self.scene.file, &self.scene.notes_file);
+        // Save them.
         let result = save_both(file, &text, notes_file, notes, self.revision);
+        // Nothing is left to save.
         self.unsaved = false;
+        // Look at how it went.
         let saved = self.after_save(result, Stats::of(&text), cx);
+        // If it failed:
         if !saved {
+            // try again a little later.
             self.save_soon(TRY_AGAIN_AFTER, cx);
         }
+        // Say whether it is all safe.
         saved
     }
 
+    // Looks at how a save went, and says whether it worked.
     fn after_save(
+        // This object, which we may change.
         &mut self,
+        // How it went.
         result: store::Result<()>,
+        // The counts for what was saved.
         stats: Stats,
+        // The connection to the app, for this object.
         cx: &mut Context<Self>,
+        // The answer is yes or no.
     ) -> bool {
+        // Ask for this to be drawn again.
         cx.notify();
+        // If something went wrong:
         if let Err(problem) = result {
+            // Tell the writer:
             self.notice = Some(format!(
+                // what it was, and that the words aren't lost.
                 "{problem}. Your words are still here. Trying again."
             ));
+            // Remember that it failed.
             self.save_failed = true;
+            // Stop here and answer no.
             return false;
         }
+        // If the save before this one failed:
         if self.save_failed {
+            // it is all right again now,
             self.save_failed = false;
+            // so take the message away.
             self.notice = None;
         }
+        // See which file was written.
         let path = self.scene.file().path().to_path_buf();
+        // If it isn't the scene's own file:
         if path != self.project.full_path(&self.project.scenes[self.current]) {
+            // it was saved as a copy, so go on there.
             self.moved_to_copy(&path);
         }
+        // Remember how many words the scene has.
         self.project.scenes[self.current].words = stats.words;
+        // Keep the new counts.
         self.stats = stats;
+        // Bring the numbers and tags up to date.
         self.show_progress(cx);
 
+        // See which notes file was written.
         let notes_path = self.scene.notes_file().path().to_path_buf();
+        // If it isn't the one we expected:
         if notes_path != self.scene.notes_path {
+            // Remember where the notes are now.
             self.scene.notes_path = notes_path;
+            // Tell the writer:
             self.notice = Some(
+                // what happened, and where to look.
                 "Another app changed this scene's notes. Both versions are in the Scene notes folder."
+                    // (Turn the words into a text of our own.)
                     .into(),
             );
         }
         // Wait for a pause, so typing never waits for this.
         if !self.unsaved
+            // Save the project's goals. If that fails:
             && let Err(problem) = self.project.save_goals()
         {
+            // Show the writer what went wrong.
             self.notice = Some(problem);
         }
+        // Answer yes.
         true
     }
 
     /// Another app changed the scene, so ours was saved beside it.
     fn moved_to_copy(&mut self, path: &Path) {
+        // Look for the project's files again, as there is a new one.
         self.project.rescan();
+        // Take the list of scenes.
         let scenes = &self.project.scenes;
+        // Look in it
         if let Some(i) = scenes
+            // Go through them one at a time.
             .iter()
+            // for the copy.
             .position(|scene| self.project.full_path(scene) == path)
         {
+            // That is the open scene now.
             self.current = i;
         }
         // Carry on in the copy next time too. The words are already safe, so
         // failing to remember this isn't worth another message.
         let _ = self.project.remember_scene(self.current);
+        // Give the copy its own notes.
         self.copy_notes();
+        // The name at the top has to change.
         self.name_is_old = true;
+        // Tell the writer:
         self.notice = Some(
+            // what happened, and that nothing is lost.
             "Another app changed this scene. Its version is untouched, and yours is now in a copy."
+                // (Turn the words into a text of our own.)
                 .into(),
         );
     }
 
     /// The copy of a scene starts with the same notes.
     fn copy_notes(&mut self) {
+        // Work out where the copy's notes go.
         let new = self.project.notes_path(&self.project.scenes[self.current]);
+        // Copy them. If that worked:
         if store::copy_notes(&self.scene.notes_path, &new).is_ok() {
+            // save there from now on,
             self.scene.notes_file().moved_to(new.clone());
+            // and remember the place.
             self.scene.notes_path = new;
         }
     }
 
+    // Opens another scene.
     pub(crate) fn show_scene(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Try to read it:
         match Files::read(&self.project, &self.project.scenes[index]) {
+            // If it worked:
             Ok(files) => {
+                // Count what is in it.
                 self.stats = Stats::of(&files.text);
+                // Remember how many words it has.
                 self.project.scenes[index].words = self.stats.words;
+                // Make its boxes.
                 self.scene = OpenScene::new(files, window, cx);
+                // Forget where the text was in typewriter mode.
                 self.typewriter = Typewriter::default();
+                // This is the open scene now.
                 self.current = index;
+                // Write that down, and say so if it fails.
                 self.notice = self.project.remember_scene(index).err();
+                // Gather the numbers to show.
                 let numbers = numbers(&self.project, self.stats);
+                // Take the scene's goal.
                 let goal = self.scene.panel.read(cx).goal();
+                // In the stats and goals:
                 self.progress.update(cx, |progress, cx| {
+                    // show both.
                     progress.show_scene(numbers, goal, window, cx)
                 });
+                // Bring the tags up to date.
                 self.refresh_tags(cx);
             }
+            // If it failed, show the writer why.
             Err(problem) => self.notice = Some(problem),
         }
+        // Ask for this to be drawn again.
         cx.notify();
     }
 
+    // Goes to the scene that was clicked.
     pub(crate) fn choose_scene(
+        // This object, which we may change.
         &mut self,
+        // Which one, counting from 0.
         index: usize,
+        // The window we are in.
         window: &mut Window,
+        // The connection to the app, for this object.
         cx: &mut Context<Self>,
+        // It gives nothing back.
     ) {
+        // Only if it is another scene, and this one is safely saved:
         if index != self.current && self.leave(window, cx) {
+            // Open it.
             self.show_scene(index, window, cx);
         }
     }
 
+    // Adds a scene or a chapter.
     fn add(
+        // This object, which we may change.
         &mut self,
+        // How to make it.
         make: impl FnOnce(&mut OpenProject, &str) -> store::Result<usize>,
+        // The window we are in.
         window: &mut Window,
+        // The connection to the app, for this object.
         cx: &mut Context<Self>,
+        // It gives nothing back.
     ) {
+        // If the words cannot be saved yet:
         if !self.leave(window, cx) {
+            // Stop here.
             return;
         }
+        // Take the chapter we are in.
         let chapter = self.project.scenes[self.current].chapter().to_string();
+        // Try to make the new scene:
         match make(&mut self.project, &chapter) {
+            // If it worked:
             Ok(index) => {
+                // See which chapter it is in.
                 let chapter = self.project.scenes[index].chapter().to_string();
+                // Unfold that chapter.
                 self.folded.remove(&chapter);
                 // A new scene has no tags, so it would be hidden.
                 self.shown_tag = None;
+                // Open the new scene.
                 self.show_scene(index, window, cx);
             }
+            // If it failed:
             Err(problem) => {
+                // Show the writer what went wrong.
                 self.notice = Some(problem);
+                // Ask for this to be drawn again.
                 cx.notify();
             }
         }
     }
 
+    // Adds a scene to this chapter.
     pub fn add_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Make it in the chapter we are in.
         self.add(|project, chapter| project.add_scene(chapter), window, cx);
     }
 
+    // Adds a chapter.
     fn add_chapter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Make it at the end.
         self.add(|project, _| project.add_chapter(), window, cx);
     }
 
+    // Puts the right name at the top, if it has changed.
     fn refresh_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // See if it has changed, and note that we have seen it:
         if std::mem::take(&mut self.name_is_old) {
+            // Take the scene's name.
             let name = self.project.scenes[self.current].name().to_string();
+            // In the open scene,
             self.scene
+                // in the box for the name,
                 .name
+                // write it.
                 .update(cx, |field, cx| field.set_value(name, window, cx));
         }
     }
 
     /// Gives the scene the name typed at the top. False if it couldn't.
     fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Make sure that the name in the box is the right one.
         self.refresh_name(window, cx);
+        // Read what is in the box.
         let typed = self.scene.name.read(cx).value();
+        // Take the name the scene has now.
         let old = self.project.scenes[self.current].name().to_string();
+        // If they are the same:
         if typed.trim() == old {
+            // Stop here and answer yes.
             return true;
         }
+        // Save the words first. If that fails:
         if !self.save_now(cx) {
+            // Stop here and answer no.
             return false;
         }
+        // If saving moved us to a copy, the typed name was for the other file:
         if self.name_is_old {
             // That save made a copy. Keep its name, which says what happened.
             self.refresh_name(window, cx);
+            // Stop here and answer yes.
             return true;
         }
+        // Ask for this to be drawn again.
         cx.notify();
+        // Take a note of which file is open.
         let file = self.open_file();
+        // Try to rename the scene:
         match self.project.rename_scene(self.current, &typed) {
+            // If it worked:
             Ok(()) => {
+                // Find the scene again under its new name.
                 self.find_open_scene(file);
+                // Take away any old message.
                 self.notice = None;
+                // Answer yes.
                 true
             }
+            // If it failed:
             Err(problem) => {
+                // Show the writer what went wrong.
                 self.notice = Some(problem);
+                // In the open scene,
                 self.scene
+                    // in the box for the name,
                     .name
+                    // put the old name back.
                     .update(cx, |name, cx| name.set_value(old, window, cx));
+                // Answer no.
                 false
             }
         }
@@ -530,9 +870,13 @@ impl WritingPage {
 
     /// The open scene as it is now, to pass to `find_open_scene` after a change.
     pub(crate) fn open_file(&self) -> OpenFile {
+        // Take the open scene.
         let scene = &self.project.scenes[self.current];
+        // Hand back:
         OpenFile {
+            // where its file is,
             path: self.project.full_path(scene),
+            // and where its notes are.
             notes: self.project.notes_path(scene),
         }
     }
@@ -542,183 +886,323 @@ impl WritingPage {
     pub(crate) fn find_open_scene(&mut self, old: OpenFile) {
         // The project follows the open scene when its path changes.
         let Some(index) = self.project.remembered() else {
+            // Stop here.
             return;
         };
+        // That is its place now.
         self.current = index;
+        // Take the scene.
         let scene = &self.project.scenes[index];
+        // Work out where these are now:
         let (path, notes) = (
+            // its file,
             self.project.full_path(scene),
+            // and its notes.
             self.project.notes_path(scene),
         );
+        // If the file has moved:
         if path != old.path {
+            // save it there from now on.
             self.scene.file().moved_to(path);
         }
         // Notes that were saved as a copy stay where they are.
         if notes != old.notes && self.scene.notes_path == old.notes {
+            // save them at the new place from now on,
             self.scene.notes_file().moved_to(notes.clone());
+            // and remember the place.
             self.scene.notes_path = notes;
         }
     }
 
+    // Lets the rest of the app use the box for the story.
     pub(crate) fn editor(&self) -> &Entity<TextareaState> {
+        // It belongs to the open scene.
         &self.scene.editor
     }
 
+    // Lets the rest of the app use the box for the name.
     pub(crate) fn name(&self) -> &Entity<InputState> {
+        // It belongs to the open scene.
         &self.scene.name
     }
 
+    // Opens or closes the panel on the right.
     fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Take the opposite of what it is now.
         let open = !self.project.panel_open();
+        // Save the choice. If that fails:
         if let Err(problem) = self.project.set_panel_open(open) {
+            // Show the writer what went wrong.
             self.notice = Some(problem);
         }
+        // Put the cursor back in the story.
         self.focus_editor(window, cx);
+        // Ask for this to be drawn again.
         cx.notify();
     }
 
+    // Draws the list of scenes on the left.
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // Start with a box for the list.
         let mut list = div()
+            // Name it “scenes”.
             .id("scenes")
+            // Let it take up the free space.
             .flex_1()
+            // Let it shrink in height if it has to.
             .min_h_0()
+            // Let it scroll up and down.
             .overflow_y_scroll()
+            // Leave 8 points inside it, on the left and right.
             .px(px(8.))
+            // Leave 4 points inside it, at the top.
             .pt(px(4.))
+            // When a scene is dropped on the list:
             .on_drop(cx.listener(|page, dragged: &Dragged, window, cx| {
+                // put it where the line is.
                 page.drop_scene(dragged, window, cx)
             }));
+        // For each chapter, with its scenes:
         for (chapter, scenes) in self.project.chapters() {
+            // Choose which scenes to show:
             let scenes = match &self.shown_tag {
+                // if a tag is chosen,
                 Some(tag) => {
+                    // look for it on each scene,
                     let has = |&i: &usize| tags::has(&self.project.scenes[i].tags, tag);
+                    // and keep only the ones that have it,
                     scenes.into_iter().filter(has).collect()
                 }
+                // and otherwise show them all.
                 None => scenes,
             };
+            // If there are none:
             if scenes.is_empty() {
+                // leave the chapter out.
                 continue;
             }
+            // See if it is folded. While a tag is chosen, nothing is.
             let folded = self.folded.contains(chapter) && self.shown_tag.is_none();
+            // Add a row for the chapter.
             list = list.child(self.chapter_row(chapter, &scenes, folded, cx));
+            // If it isn't folded:
             if !folded {
+                // For each scene in it:
                 for (i, &index) in scenes.iter().enumerate() {
+                    // See which scene comes after it.
                     let next = scenes.get(i + 1).copied();
+                    // Add a row for the scene.
                     list = list.child(self.scene_row(index, next, cx));
                 }
             }
         }
+        // Start a box.
         div()
+            // Make it 240 points wide.
             .w(px(240.))
+            // Never squash or stretch it.
             .flex_none()
+            // Make it as tall as it can be.
             .h_full()
+            // Lay its contents out in a line.
             .flex()
+            // Stack them from top to bottom.
             .flex_col()
+            // Fill it with the panel colour.
             .bg(rgb(CARD))
+            // Put this inside it:
             .child(
+                // Start a box.
                 div()
+                    // Leave 16 points of space on the left and right.
                     .mx(px(16.))
+                    // Leave 12 points inside it, at the top.
                     .pt(px(12.))
+                    // Leave 6 points inside it, at the bottom.
                     .pb(px(6.))
+                    // Lay its contents out in a line.
                     .flex()
+                    // Line them up along the middle.
                     .items_center()
+                    // Leave 10 points between them.
                     .gap(px(10.))
+                    // Draw a thin line under it.
                     .border_b_1()
+                    // Make that line the line grey.
                     .border_color(rgb(LINE))
+                    // Put the “files” picture in it.
                     .child(icon("icons/files.svg"))
+                    // Put this inside it:
                     .child(
+                        // Start a box.
                         div()
+                            // Let it take up the free space.
                             .flex_1()
+                            // Make the text 18 points in size.
                             .text_size(px(18.))
+                            // Make the text bold.
                             .font_weight(FontWeight::BOLD)
+                            // Write “Scenes” in it.
                             .child("Scenes"),
                     )
+                    // If there are any tags:
                     .when(!self.all_tags().is_empty(), |row| {
+                        // Add the button for them.
                         row.child(
+                            // Start a box.
                             div()
+                                // Name it “all-tags”.
                                 .id("all-tags")
+                                // Let our tests find it.
                                 .test_support()
+                                // Leave 4 points inside it, on every side.
                                 .p(px(4.))
+                                // Let it stick out by 8 points to its right.
                                 .mr(px(-8.))
+                                // Round its corners by 6 points.
                                 .rounded(px(6.))
+                                // Show the hand pointer over it.
                                 .cursor_pointer()
+                                // Fill it with grey while the list of tags is open.
                                 .when(self.listing_tags, |button| button.bg(rgb(SELECTED)))
+                                // Fill it with the pointed-at grey while the mouse is over it.
                                 .hover(|style| style.bg(rgb(HOVER)))
+                                // Put a tag picture in it.
                                 .child(icon("icons/tag.svg").size(px(20.)))
+                                // When it is clicked:
                                 .on_click(cx.listener(|page, _, window, cx| {
+                                    // Open the list of tags.
                                     page.listing_tags = true;
+                                    // Put the cursor back in the story.
                                     page.focus_editor(window, cx);
+                                    // Ask for this to be drawn again.
                                     cx.notify();
                                 })),
                         )
                     })
+                    // Put this inside it:
                     .child(
+                        // Start a box.
                         div()
+                            // Name it “add-scene”.
                             .id("add-scene")
+                            // Let our tests find it.
                             .test_support()
+                            // Leave 3 points inside it, on every side.
                             .p(px(3.))
+                            // Let it stick out by 3 points to its right.
                             .mr(px(-3.))
+                            // Round its corners by 6 points.
                             .rounded(px(6.))
+                            // Show the hand pointer over it.
                             .cursor_pointer()
+                            // Fill it with the pointed-at grey while the mouse is over it.
                             .hover(|style| style.bg(rgb(HOVER)))
+                            // Put the “plus” picture in it.
                             .child(icon("icons/plus.svg"))
+                            // When the + is clicked,
                             .on_click(
+                                // add a scene.
                                 cx.listener(|page, _, window, cx| page.add_scene(window, cx)),
                             ),
                     ),
             )
+            // If a tag is chosen, say which one.
             .children(self.shown_tag_row(cx))
+            // Put the list under it.
             .child(list)
+            // Put this inside it:
             .child(
+                // At the bottom, the button for a new chapter.
                 sidebar_row("add-chapter")
+                    // Leave 8 points of space on the left and right.
                     .mx(px(8.))
+                    // Leave 8 points of space below it.
                     .mb(px(8.))
+                    // Leave 8 points between them.
                     .gap(px(8.))
+                    // Make the text or picture quiet grey.
                     .text_color(rgb(TEXT_MUTED))
+                    // Put this inside it:
                     .child(
+                        // A small +,
                         icon("icons/plus.svg")
+                            // Make it 18 points wide and tall.
                             .size(px(18.))
+                            // Make the text or picture quiet grey.
                             .text_color(rgb(TEXT_MUTED)),
                     )
+                    // Write “New chapter” in it.
                     .child("New chapter")
+                    // Clicking it adds a chapter.
                     .on_click(cx.listener(|page, _, window, cx| page.add_chapter(window, cx))),
             )
     }
 
     /// Says which tag the list is showing. Clicking it shows every scene.
     fn shown_tag_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // Take the chosen tag, or draw nothing if there isn't one.
         let tag = self.shown_tag.clone()?;
+        // A way to see if a scene has it.
         let has = |scene: &&Scene| tags::has(&scene.tags, &tag);
+        // Count the scenes that do.
         let count = self.project.scenes.iter().filter(has).count();
+        // Choose “scene” or “scenes”.
         let scenes = if count == 1 { "scene" } else { "scenes" };
+        // Draw the row:
         Some(
+            // Start a box.
             div()
+                // Leave 16 points of space on the left and right.
                 .mx(px(16.))
+                // Leave 10 points of space above it.
                 .mt(px(10.))
+                // Leave 4 points of space below it.
                 .mb(px(4.))
+                // Lay its contents out in a line.
                 .flex()
+                // Line them up along the middle.
                 .items_center()
+                // Push them to opposite ends.
                 .justify_between()
+                // Leave 8 points between them.
                 .gap(px(8.))
+                // Put this inside it:
                 .child(
+                    // The tag, in its bright colours.
                     pill("shown-tag", true)
+                        // Let it shrink in width if it has to.
                         .min_w_0()
+                        // Leave 6 points between them.
                         .gap(px(6.))
+                        // Write the tag in it, cut short if it is long.
                         .child(div().truncate().child(tag.clone()))
+                        // Put this inside it:
                         .child(
+                            // A small ×,
                             icon("icons/x.svg")
+                                // Make it 13 points wide and tall.
                                 .size(px(13.))
+                                // Make the text or picture the page colour.
                                 .text_color(rgb(BACKGROUND)),
                         )
+                        // When it is clicked,
                         .on_click(
+                            // show every scene again.
                             cx.listener(move |page, _, window, cx| page.show_tag(&tag, window, cx)),
                         ),
                 )
+                // Put this inside it:
                 .child(
+                    // Start a box.
                     div()
+                        // Never squash or stretch it.
                         .flex_none()
+                        // Make the text 14 points in size.
                         .text_size(px(14.))
+                        // Make the text or picture quiet grey.
                         .text_color(rgb(TEXT_MUTED))
+                        // Write how many scenes there are.
                         .child(format!("{count} {scenes}")),
                 ),
         )
@@ -726,82 +1210,141 @@ impl WritingPage {
 
     /// Every tag in the project, to pick one from.
     fn tag_list(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // If the list is closed:
         if !self.listing_tags {
+            // draw nothing.
             return None;
         }
+        // Take every tag, numbered.
         let rows = self.all_tags().into_iter().enumerate();
+        // Draw a row for each one:
         let rows = rows.map(|(i, (tag, count))| {
+            // See if it is the chosen one.
             let on = self.shown_tag.as_ref().is_some_and(|t| tags::same(t, &tag));
+            // Write the tag and how many scenes have it.
             tag_row(("all-tags", i), tag.clone(), Some(count))
+                // If it is chosen, fill it with grey.
                 .when(on, |row| row.bg(rgb(SELECTED)))
+                // Clicking it shows its scenes.
                 .on_click(cx.listener(move |page, _, window, cx| page.show_tag(&tag, window, cx)))
         });
         // A click anywhere else closes the list.
         Some(
+            // Start a box.
             div()
+                // Name it “close-tags”.
                 .id("close-tags")
+                // Stop clicks reaching what is behind it.
                 .occlude()
+                // Place it freely, on top of the rest.
                 .absolute()
+                // Stretch it over the whole area.
                 .inset_0()
+                // When the mouse is pressed
                 .on_mouse_down(
+                    // with the left button,
                     MouseButton::Left,
+                    // anywhere outside the list:
                     cx.listener(|page, _, window, cx| {
+                        // Close the list.
                         page.listing_tags = false;
+                        // Leave the keyboard where it is.
                         window.prevent_default();
+                        // Ask for this to be drawn again.
                         cx.notify();
                     }),
                 )
+                // Put this inside it:
                 .child(
+                    // The box for the list.
                     popup()
+                        // Name it “tag-list”.
                         .id("tag-list")
+                        // Place it freely, on top of the rest.
                         .absolute()
+                        // Place it 52 points from the left edge.
                         .left(px(52.))
+                        // Place it 92 points from the top edge.
                         .top(px(92.))
+                        // Make it 184 points wide.
                         .w(px(184.))
+                        // Never let it be taller than 420 points.
                         .max_h(px(420.))
+                        // Let it scroll up and down.
                         .overflow_y_scroll()
+                        // A click inside the list shouldn't close it:
                         .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            // Leave the keyboard where it is.
                             window.prevent_default();
+                            // Let nothing else react to this.
                             cx.stop_propagation();
                         })
+                        // Put the rows in it.
                         .children(rows.collect::<Vec<_>>()),
                 ),
         )
     }
 
+    // Draws the row for a chapter.
     fn chapter_row(
+        // This object, only to look at.
         &self,
+        // The chapter.
         chapter: &str,
+        // Which scenes to show in it.
         scenes: &[usize],
+        // Whether it is folded.
         folded: bool,
+        // The connection to the app, for this object.
         cx: &mut Context<Self>,
+        // It gives back something to draw.
     ) -> impl IntoElement {
+        // Add up the words in its scenes.
         let words: usize = scenes.iter().map(|&i| self.project.scenes[i].words).sum();
+        // Choose which way the arrow points:
         let arrow = match folded {
+            // to the right when it is folded,
             true => "icons/chevron-right.svg",
+            // and down when it isn't.
             false => "icons/chevron-down.svg",
         };
         // Scenes that aren't in any folder.
         let label = match chapter {
+            // call them “Unplaced”.
             "" => "Unplaced".to_string(),
+            // A chapter inside another folder shows both names.
             chapter => chapter.replace('/', " / "),
         };
+        // Make a copy of its name to keep.
         let chapter = chapter.to_string();
+        // This is what the menu will be about.
         let item = Item::Chapter(chapter.clone());
         // Dropping on a chapter puts the scene first, or last if it's folded.
         let first = scenes.first().filter(|_| !folded);
+        // So a scene dropped here would land:
         let landing = Landing {
+            // in this chapter,
             chapter: chapter.clone(),
+            // before its first scene.
             before: first.map(|&i| self.project.scenes[i].path.clone()),
         };
+        // See if one is being held over it right now.
         let lands_here = folded && self.lands(&landing, cx);
+        // Start the row, named after the chapter.
         sidebar_row(SharedString::from(format!("chapter {chapter}")))
+            // Leave 6 points between them.
             .gap(px(6.))
+            // If a scene would land here, or its menu is open, fill it with grey.
             .when(lands_here || self.has_menu(&item), |row| row.bg(rgb(HOVER)))
+            // When something is dragged,
             .on_drag_move(
+                // look at where it is:
                 cx.listener(move |page, event: &DragMoveEvent<Dragged>, _, cx| {
+                    // If it is over this row:
                     if event.bounds.contains(&event.event.position) {
+                        // See which scene it is.
                         let dragged = event.drag(cx).path.clone();
+                        // Remember that it would land here.
                         page.drag_over(&dragged, landing.clone(), cx);
                     }
                 }),
@@ -809,340 +1352,600 @@ impl WritingPage {
             // Scenes outside any folder aren't a real chapter. While only some
             // scenes are shown, deleting a chapter could delete hidden ones.
             .when(!chapter.is_empty() && self.shown_tag.is_none(), |row| {
+                // Keep a copy for the menu.
                 let item = item.clone();
+                // When the mouse is pressed
                 row.on_mouse_down(
+                    // with the right button,
                     MouseButton::Right,
+                    // on this row:
                     cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                        // open the menu there.
                         page.open_menu(item.clone(), event.position, window, cx)
                     }),
                 )
             })
+            // Put the arrow first, in grey.
             .child(icon(arrow).size(px(20.)).text_color(rgb(TEXT_MUTED)))
+            // Put this inside it:
             .child(
+                // Then the name, or the box to change it.
                 self.row_name(&item, label)
+                    // Make the text fairly bold.
                     .font_weight(FontWeight::SEMIBOLD),
             )
+            // While every scene is shown:
             .when(self.shown_tag.is_none(), |row| {
+                // Put the number of words on the right.
                 row.child(
+                    // Start a box.
                     div()
+                        // Make the text 14 points in size.
                         .text_size(px(14.))
+                        // Make the text or picture quiet grey.
                         .text_color(rgb(TEXT_MUTED))
+                        // Write it with commas.
                         .child(with_commas(words as u32)),
                 )
             })
+            // When the row is clicked:
             .on_click(cx.listener(move |page, _, window, cx| {
+                // Put the cursor back in the story.
                 page.focus_editor(window, cx);
+                // While only some scenes are shown:
                 if page.shown_tag.is_some() {
+                    // Stop here.
                     return;
                 }
+                // Unfold the chapter. If it wasn't folded:
                 if !page.folded.remove(&chapter) {
+                    // fold it.
                     page.folded.insert(chapter.clone());
                 }
+                // Ask for this to be drawn again.
                 cx.notify();
             }))
     }
 
     /// Whether a scene being dragged would go here.
     fn lands(&self, here: &Landing, cx: &App) -> bool {
+        // It would if one is being dragged, and this is the place we remember.
         cx.has_active_drag() && self.managing.landing.as_ref() == Some(here)
     }
 
+    // Tells whether the right-click menu is open for this.
     fn has_menu(&self, item: &Item) -> bool {
+        // See if there is a menu, and if it is about the same thing.
         matches!(&self.managing.menu, Some(menu) if menu.item == *item)
     }
 
     /// The name in a row, or a field to change it.
     fn row_name(&self, item: &Item, name: String) -> Div {
+        // Start with the space for the name.
         let row = div().flex_1().min_w_0();
+        // See if something is being renamed:
         match &self.managing.renaming {
+            // if it is this one,
             Some(renaming) if renaming.item == *item => row
+                // Let it stick out by 8 points to its left.
                 .ml(px(-8.))
+                // Round its corners by 6 points.
                 .rounded(px(6.))
+                // Fill it with the page colour.
                 .bg(rgb(BACKGROUND))
+                // Draw a thin line around it.
                 .border_1()
+                // Make that line quiet grey.
                 .border_color(rgb(TEXT_MUTED))
+                // Put this inside it:
                 .child(
+                    // put the box in,
                     Input::new(&renaming.field)
+                        // Leave out the toolkit's own box around it.
                         .appearance(false)
+                        // Tell screen readers it is “New name”.
                         .aria_label("New name")
+                        // Make it 30 points tall.
                         .h(px(30.))
+                        // Leave 7 points inside it, on the left and right.
                         .px(px(7.))
+                        // Make the text 16 points in size.
                         .text_size(px(16.)),
                 ),
+            // and if not, just write the name.
             _ => row.truncate().child(name),
         }
     }
 
+    // Draws the row for a scene.
     fn scene_row(
+        // This object, only to look at.
         &self,
+        // Which one, counting from 0.
         index: usize,
+        // The scene after it, if there is one.
         next: Option<usize>,
+        // The connection to the app, for this object.
         cx: &mut Context<Self>,
+        // It gives back something to draw.
     ) -> impl IntoElement {
+        // Take the scene.
         let scene = &self.project.scenes[index];
+        // This is what the menu will be about.
         let item = Item::Scene(scene.path.clone());
+        // This is what moves when it is dragged:
         let dragged = Dragged {
+            // which scene it is,
             path: scene.path.clone(),
+            // and its name.
             name: scene.name().into(),
         };
+        // A way to describe a landing place:
         let landing = |before: Option<&Scene>| Landing {
+            // in this chapter,
             chapter: scene.chapter().into(),
+            // before a scene, or at the end.
             before: before.map(|scene| scene.path.clone()),
         };
+        // The place above this row.
         let above = landing(Some(scene));
+        // The place below it.
         let below = landing(next.map(|i| &self.project.scenes[i]));
+        // See if a dragged scene would land above.
         let line_above = self.lands(&above, cx);
+        // See if it would land below. Only the last row has to show that.
         let line_below = next.is_none() && self.lands(&below, cx);
+        // See if this is the scene being dragged:
         let is_dragged =
+            // something is, and it has this path.
             cx.has_active_drag() && self.managing.dragged.as_ref() == Some(&scene.path);
+        // See if this scene is being renamed.
         let is_renaming = matches!(&self.managing.renaming, Some(r) if r.item == item);
+        // See if this is the open scene.
         let open = index == self.current;
+        // The open one is white, and the others are grey.
         let colour = if open { TEXT } else { TEXT_MUTED };
+        // Start the row, named after its number.
         sidebar_row(("scene", index))
+            // Let things inside be placed from its corners.
             .relative()
+            // While it is being dragged, fade it.
             .when(is_dragged, |row| row.opacity(0.4))
+            // While its menu is open, fill it with grey.
             .when(self.has_menu(&item) && !open, |row| row.bg(rgb(HOVER)))
+            // Draw the landing line above it if needed.
             .when(line_above, |row| row.child(landing_line().top(px(-3.))))
+            // Draw the landing line below it if needed.
             .when(line_below, |row| row.child(landing_line().bottom(px(-3.))))
             // While renaming, dragging selects the text instead. While only some
             // scenes are shown, you couldn't see where it would really go.
             .when(!is_renaming && self.shown_tag.is_none(), |row| {
+                // Let it be dragged, and show its name under the pointer.
                 row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
+            // When something is dragged,
             .on_drag_move(
+                // look at where it is:
                 cx.listener(move |page, event: &DragMoveEvent<Dragged>, _, cx| {
+                    // Take the pointer's place.
                     let pointer = event.event.position;
+                    // If it is over this row:
                     if event.bounds.contains(&pointer) {
+                        // See which scene is being dragged.
                         let dragged = event.drag(cx).path.clone();
+                        // See if the pointer is in the top half.
                         let top_half = pointer.y < event.bounds.center().y;
+                        // If so, it lands above, and otherwise below.
                         let landing = if top_half { &above } else { &below };
+                        // Remember that.
                         page.drag_over(&dragged, landing.clone(), cx);
                     }
                 }),
             )
+            // When the right button is pressed:
             .on_mouse_down(MouseButton::Right, {
+                // Keep a copy for the menu.
                 let item = item.clone();
+                // On that click,
                 cx.listener(move |page, event: &MouseDownEvent, window, cx| {
+                    // open the menu there.
                     page.open_menu(item.clone(), event.position, window, cx)
                 })
             })
+            // Leave 32 points inside it, on the left.
             .pl(px(32.))
+            // Leave 10 points between them.
             .gap(px(10.))
+            // Use the colour we chose.
             .text_color(rgb(colour))
+            // If it is the open scene:
             .when(open, |row| {
+                // Fill it with grey, and make its name bold.
                 row.bg(rgb(SELECTED)).font_weight(FontWeight::SEMIBOLD)
             })
+            // Put this inside it:
             .child(
+                // A small page picture,
                 icon("icons/file-text.svg")
+                    // Make it 20 points wide and tall.
                     .size(px(20.))
+                    // in the same colour.
                     .text_color(rgb(colour)),
             )
+            // Then the name, or the box to change it.
             .child(self.row_name(&item, scene.name().to_string()))
+            // Unless it is being renamed:
             .when(!is_renaming, |row| {
+                // when it is clicked,
                 row.on_click(
+                    // open the scene.
                     cx.listener(move |page, _, window, cx| page.choose_scene(index, window, cx)),
                 )
             })
     }
 
+    // Draws the page to write on.
     fn page(&self) -> impl IntoElement {
+        // Take the chapter's name.
         let chapter = self.project.scenes[self.current].chapter().to_string();
+        // Start a box.
         div()
+            // Let it take up the free space.
             .flex_1()
+            // Let it shrink in width if it has to.
             .min_w_0()
+            // Make it as tall as it can be.
             .h_full()
+            // Lay its contents out in a line.
             .flex()
+            // Stack them from top to bottom.
             .flex_col()
+            // Line them up along the middle.
             .items_center()
+            // Leave 24 points inside it, on the left and right.
             .px(px(24.))
+            // Put this inside it:
             .child(
+                // Start a box.
                 div()
+                    // Leave 18 points inside it, at the top.
                     .pt(px(18.))
+                    // Leave 12 points of space below it.
                     .mb(px(12.))
+                    // Make the text or picture quiet grey.
                     .text_color(rgb(TEXT_MUTED))
+                    // Write the chapter at the top.
                     .child(chapter),
             )
+            // Put this inside it:
             .child(
+                // Start a box.
                 div()
+                    // Name it “scene-name”.
                     .id("scene-name")
+                    // Let our tests find it.
                     .test_support()
+                    // Make it as wide as it can be.
                     .w_full()
+                    // Never let it be wider than 714 points.
                     .max_w(px(714.))
+                    // Leave 18 points of space below it.
                     .mb(px(18.))
+                    // Put this inside it:
                     .child(
+                        // Under it, the box for the scene's name.
                         Input::new(&self.scene.name)
+                            // Leave out the toolkit's own box around it.
                             .appearance(false)
+                            // Tell screen readers it is “Scene name”.
                             .aria_label("Scene name")
+                            // Make it 52 points tall.
                             .h(px(52.))
+                            // Centre the text.
                             .text_center()
+                            // Make the text 40 points in size.
                             .text_size(px(40.))
+                            // Make each line 52 points tall.
                             .line_height(px(52.)),
                     ),
             )
+            // Put this inside it:
             .child(
+                // Then the story, not too wide to read,
                 div().w_full().max_w(px(714.)).flex_1().min_h_0().child(
+                    // in its box.
                     Textarea::new(&self.scene.editor)
+                        // Leave out the toolkit's own box around it.
                         .appearance(false)
+                        // Tell screen readers it is “Scene”.
                         .aria_label("Scene")
+                        // Make it as tall as its space.
                         .h(relative(1.))
+                        // Make the text 20 points in size.
                         .text_size(px(20.))
+                        // Make each line 1.45 times as tall as its letters.
                         .line_height(relative(1.45)),
                 ),
             )
     }
 }
 
+// How the writing page looks.
 impl Render for WritingPage {
+    // Draws this part of the page.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Make sure that the name in the box is the right one.
         self.refresh_name(window, cx);
+        // See if typewriter mode is on.
         let typewriter = self.project.typewriter();
+        // Work out how much room messages have to leave at each side:
         let (left, right) = match (typewriter, self.project.panel_open()) {
+            // in typewriter mode, almost none,
             (true, _) => (24., 24.),
+            // with both panels open, room for both,
             (false, true) => (264., 304.),
+            // and with only the left one, room for that.
             (false, false) => (264., 24.),
         };
+        // Start a box.
         div()
+            // Let things inside be placed from its corners.
             .relative()
+            // Fill all the space there is.
             .size_full()
+            // Look at each key before anything else does:
             .capture_key_down(cx.listener(|page, event: &KeyDownEvent, window, cx| {
+                // If it is Escape, and there was something to close:
                 if event.keystroke.key == "escape" && page.cancel(window, cx) {
+                    // Let nothing else react to this.
                     cx.stop_propagation();
                 }
             }))
+            // Lay its contents out in a line.
             .flex()
+            // Stack them from top to bottom.
             .flex_col()
+            // Put this inside it:
             .child(
+                // Start a box.
                 div()
+                    // Make it 44 points tall.
                     .h(px(44.))
+                    // Never squash or stretch it.
                     .flex_none()
+                    // Let things inside be placed from its corners.
                     .relative()
+                    // Lay its contents out in a line.
                     .flex()
+                    // Line them up along the middle.
                     .items_center()
+                    // Keep them in the centre.
                     .justify_center()
+                    // Make the text 14 points in size.
                     .text_size(px(14.))
+                    // Fade it in typewriter mode.
                     .text_color(rgb(if typewriter { FADED } else { TEXT_MUTED }))
+                    // Write the project's title.
                     .child(self.project.title().to_string())
+                    // Unless typewriter mode is on:
                     .when(!typewriter, |bar| {
+                        // Add the two buttons.
                         bar.child(
+                            // Start a box.
                             div()
+                                // Name it “home”.
                                 .id("home")
+                                // Let our tests find it.
                                 .test_support()
+                                // Place it freely, on top of the rest.
                                 .absolute()
+                                // Place it 88 points from the left edge.
                                 .left(px(88.))
+                                // Place it 9 points from the top edge.
                                 .top(px(9.))
+                                // Leave 4 points inside it, on every side.
                                 .p(px(4.))
+                                // Round its corners by 6 points.
                                 .rounded(px(6.))
+                                // Show the hand pointer over it.
                                 .cursor_pointer()
+                                // Fill it with the pointed-at grey while the mouse is over it.
                                 .hover(|style| style.bg(rgb(HOVER)))
+                                // A small house,
                                 .child(icon("icons/house.svg").size(px(18.)))
+                                // which goes to the home page when it is clicked.
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
                         )
+                        // Put this inside it:
                         .child(
+                            // Start a box.
                             div()
+                                // Name it “toggle-panel”.
                                 .id("toggle-panel")
+                                // Let our tests find it.
                                 .test_support()
+                                // Place it freely, on top of the rest.
                                 .absolute()
+                                // Place it 12 points from the right edge.
                                 .right(px(12.))
+                                // Place it 7 points from the top edge.
                                 .top(px(7.))
+                                // Leave 4 points inside it, on every side.
                                 .p(px(4.))
+                                // Round its corners by 6 points.
                                 .rounded(px(6.))
+                                // Show the hand pointer over it.
                                 .cursor_pointer()
+                                // Fill it with the pointed-at grey while the mouse is over it.
                                 .hover(|style| style.bg(rgb(HOVER)))
+                                // Put the “panel-right” picture in it.
                                 .child(icon("icons/panel-right.svg"))
+                                // When the other one is clicked,
                                 .on_click(
+                                    // on this page,
                                     cx.listener(|page, _, window, cx| {
+                                        // open or close the panel.
                                         page.toggle_panel(window, cx)
                                     }),
                                 ),
                         )
                     }),
             )
+            // Under the bar, if typewriter mode is on,
             .child(if typewriter {
+                // draw its page.
                 self.typewriter_page(window, cx).into_any_element()
             } else {
+                // Start a box.
                 div()
+                    // Let it take up the free space.
                     .flex_1()
+                    // Let it shrink in height if it has to.
                     .min_h_0()
+                    // Lay its contents out in a line.
                     .flex()
+                    // Leave 12 points inside it, on the left and right.
                     .px(px(12.))
+                    // Leave 12 points inside it, at the bottom.
                     .pb(px(12.))
+                    // The list of scenes on the left.
                     .child(self.sidebar(cx))
+                    // The page to write on.
                     .child(self.page())
+                    // If the panel is open:
                     .when(self.project.panel_open(), |row| {
+                        // Add it on the right.
                         row.child(
+                            // Start a box.
                             div()
+                                // Make it 280 points wide.
                                 .w(px(280.))
+                                // Never squash or stretch it.
                                 .flex_none()
+                                // Make it as tall as it can be.
                                 .h_full()
+                                // Lay its contents out in a line.
                                 .flex()
+                                // Stack them from top to bottom.
                                 .flex_col()
+                                // Fill it with the panel colour.
                                 .bg(rgb(CARD))
+                                // The panel for the scene, with all the free space.
                                 .child(div().flex_1().min_h_0().child(self.scene.panel.clone()))
+                                // The stats and goals under it.
                                 .child(self.progress.clone()),
                         )
                     })
+                    // Turn it into a general piece of the page.
                     .into_any_element()
             })
+            // Put this inside it:
             .child(
+                // Start a box.
                 div()
+                    // Place it freely, on top of the rest.
                     .absolute()
+                    // Place it 24 points from the bottom edge.
                     .bottom(px(24.))
+                    // Leave room on the left.
                     .left(px(left))
+                    // Leave room on the right.
                     .right(px(right))
+                    // Lay its contents out in a line.
                     .flex()
+                    // Stack them from top to bottom.
                     .flex_col()
+                    // Line them up along the middle.
                     .items_center()
+                    // Leave 8 points between them.
                     .gap(px(8.))
+                    // A message, if there is one.
                     .children(self.notice.clone().map(notice))
+                    // The message with Undo, if something was deleted.
                     .children(self.undo_message(cx)),
             )
+            // The right-click menu, if it is open.
             .children(self.menu(cx))
+            // The list of tags, if it is open.
             .children(self.tag_list(cx))
     }
 }
 
+// Gathers the numbers for the stats and goals.
 fn numbers(project: &OpenProject, scene: Stats) -> Numbers {
+    // Put together:
     Numbers {
+        // the scene's counts,
         scene,
+        // the words in the whole project,
         project_words: project.words(),
+        // and today's date.
         today: goals::today(),
     }
 }
 
 /// Saves the scene and its notes. A problem with one doesn't stop the other.
 fn save_both(
+    // The story's file.
     file: &Mutex<SceneFile>,
+    // The story.
     text: &str,
+    // The notes' file.
     notes_file: &Mutex<SceneFile>,
+    // The notes, if they have changed.
     notes: Option<String>,
+    // The number of this save.
     revision: u64,
+    // It gives back whether it worked.
 ) -> store::Result<()> {
+    // Save the story.
     let scene = lock(file).save(text, revision);
+    // Save the notes, if there are any to save.
     let notes = notes.map_or(Ok(()), |notes| lock(notes_file).save(&notes, revision));
+    // Say what went wrong first, if anything did.
     scene.and(notes)
 }
 
 /// Shows where a dragged scene will land.
 fn landing_line() -> Div {
+    // Start a box.
     div()
+        // Place it freely, on top of the rest.
         .absolute()
+        // Place it 32 points from the left edge.
         .left(px(32.))
+        // Place it 8 points from the right edge.
         .right(px(8.))
+        // Make it 2 points tall.
         .h(px(2.))
+        // Round its corners by 1 point.
         .rounded(px(1.))
+        // Fill it with white.
         .bg(rgb(TEXT))
 }
 
+// Makes a row for the scene list.
 fn sidebar_row(id: impl Into<ElementId>) -> impl Clickable {
+    // Start a box.
     div()
+        // Give it the name we were given.
         .id(id)
+        // Let our tests find it.
         .test_support()
+        // Lay its contents out in a line.
         .flex()
+        // Line them up along the middle.
         .items_center()
+        // Make it 36 points tall.
         .h(px(36.))
+        // Leave 4 points of space below it.
         .mb(px(4.))
+        // Leave 8 points inside it, on the left and right.
         .px(px(8.))
+        // Round its corners by 6 points.
         .rounded(px(6.))
+        // Show the hand pointer over it.
         .cursor_pointer()
+        // Fill it with the pointed-at grey while the mouse is over it.
         .hover(|style| style.bg(rgb(HOVER)))
 }
