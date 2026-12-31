@@ -26,6 +26,10 @@ pub struct Project {
     pub goal: Option<u32>,
     // How many days ago it was opened.
     pub days_since_opened: u32,
+    /// Where it is kept, like `Documents / Novels`. Empty for `~/Zamysel`.
+    pub place: String,
+    /// Its folder was moved, or is on a drive that isn't plugged in.
+    pub missing: bool,
 }
 
 // What a project can tell about itself.

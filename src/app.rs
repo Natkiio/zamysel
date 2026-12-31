@@ -1,7 +1,7 @@
 //! Decides which page is showing.
 
-// Borrow Rust's way of naming a place on the disk.
-use std::path::Path;
+// Borrow Rust's ways of naming and keeping a place on the disk.
+use std::path::{Path, PathBuf};
 
 // Borrow the toolkit that draws the app.
 use gpui_kit::{prelude::*, *};
@@ -10,8 +10,10 @@ use gpui_kit::{prelude::*, *};
 use crate::{
     // the home page and its “open this project” message,
     home::{HomePage, OpenRequested},
+    // the folder picker,
+    picker::choose_folder,
     // the library, which finds the projects,
-    store::Library,
+    store::{Library, Result},
     // our colours and shared pieces,
     style::*,
     // the writing page and its “go home” message.
@@ -19,7 +21,7 @@ use crate::{
 };
 
 // Things the writer can ask for from a menu or the keyboard.
-gpui_kit::actions!(zamysel, [Quit, New, GoHome, TypewriterMode]);
+gpui_kit::actions!(zamysel, [Quit, New, OpenFolder, GoHome, TypewriterMode]);
 
 // Says which keys do what.
 pub fn bind_keys(cx: &mut App) {
@@ -29,6 +31,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         // Cmd-N makes something new.
         KeyBinding::new("cmd-n", New, None),
+        // Cmd-O opens a project from any folder.
+        KeyBinding::new("cmd-o", OpenFolder, None),
         // Cmd-Shift-H goes to the home page.
         KeyBinding::new("cmd-shift-h", GoHome, None),
         // Cmd-Shift-T turns typewriter mode on or off.
@@ -46,6 +50,8 @@ pub fn set_menus(typewriter: bool, cx: &mut App) {
         Menu::new("File").items([
             // New,
             MenuItem::action("New", New),
+            // Open Folder, with dots as it asks something first,
+            MenuItem::action("Open Folder…", OpenFolder),
             // and Go to Home.
             MenuItem::action("Go to Home", GoHome),
         ]),
@@ -64,8 +70,22 @@ pub struct Zamysel {
     page: Page,
     /// Keeps the keyboard shortcuts working when no text field has the focus.
     focus: FocusHandle,
+    // The folder picker is being shown.
+    choosing: bool,
+    // Why a folder couldn't be opened, while the window about it is open.
+    refused: Option<Refused>,
     // Keeps us listening for news from it.
     _events: Subscription,
+}
+
+// The window that says why a folder couldn't be opened.
+struct Refused {
+    // What it says at the top.
+    heading: &'static str,
+    // What went wrong.
+    problem: String,
+    // Lets it have the keyboard, so that Escape and Enter work.
+    focus: FocusHandle,
 }
 
 // The pages there are. Only one is shown at a time.
@@ -94,6 +114,10 @@ impl Zamysel {
             page,
             // the thing that holds the keyboard,
             focus,
+            // no folder being chosen,
+            choosing: false,
+            // no folder that couldn't be opened,
+            refused: None,
             // Go on listening for news from it.
             _events: events,
         }
@@ -112,7 +136,7 @@ impl Zamysel {
         // It gives back the page, and our way of listening to it.
     ) -> (Page, Subscription) {
         // Make the page.
-        let home = cx.new(|_| HomePage::new(library, notice));
+        let home = cx.new(|cx| HomePage::new(library, notice, window, cx));
         // Listen for its messages.
         let events = cx.subscribe_in(
             // This is who we listen to,
@@ -138,33 +162,247 @@ impl Zamysel {
         cx.notify();
     }
 
-    // Opens a project to write in.
+    // Opens a project from the home page.
     fn open(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // Try to make its writing page.
-        match WritingPage::open(folder, window, cx) {
-            // If it worked:
-            Ok(writing) => {
-                // Remember that we are listening
-                self._events =
-                    // for the page asking to go home.
-                    cx.subscribe_in(&writing, window, |app, _, _: &HomeRequested, window, cx| {
-                        // When it does, go home.
-                        app.go_home(window, cx)
-                    });
-                // Tick typewriter mode in the menu if it is on here.
-                set_menus(writing.read(cx).typewriter_on(), cx);
-                // Show the writing page.
-                self.page = Page::Writing(writing);
-                // Ask for this to be drawn again.
-                cx.notify();
-            }
-            // If it failed, stay on the home page and say why.
-            Err(problem) => self.show_home(Some(problem), window, cx),
+        // Try to open it. If it failed, stay on the home page and say why.
+        if let Err(problem) = self.show_project(folder, window, cx) {
+            // Make the page again, as the list may have changed too.
+            self.show_home(Some(problem), window, cx);
         }
+    }
+
+    // Shows a project's writing page. If that fails, the page stays as it is.
+    fn show_project(
+        // This object, which we may change.
+        &mut self,
+        // Where the project is.
+        folder: &Path,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives back whether it worked.
+    ) -> Result<()> {
+        // Make sure that it is a project before touching anything in it.
+        self.library.check(folder)?;
+        // Try to make its writing page, or stop if that fails.
+        let writing = WritingPage::open(folder, window, cx)?;
+        // If it is kept somewhere else, remember where:
+        if let Err(problem) = self.library.remember(folder) {
+            // It is open all the same, so only show what went wrong.
+            writing.update(cx, |page, _| page.notice = Some(problem));
+        }
+        // Remember that we are listening
+        self._events =
+            // for the page asking to go home.
+            cx.subscribe_in(&writing, window, |app, _, _: &HomeRequested, window, cx| {
+                // When it does, go home.
+                app.go_home(window, cx)
+            });
+        // Tick typewriter mode in the menu if it is on here.
+        set_menus(writing.read(cx).typewriter_on(), cx);
+        // Show the writing page.
+        self.page = Page::Writing(writing);
+        // Ask for this to be drawn again.
+        cx.notify();
+        // Say that it worked.
+        Ok(())
+    }
+
+    // Lets the writer choose a folder, and opens the project in it.
+    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the window about the last folder, if it is open.
+        self.close_refused(window, cx);
+        // If the picker is being shown already:
+        if std::mem::replace(&mut self.choosing, true) {
+            // Stop here.
+            return;
+        }
+        // Show the picker.
+        let chosen = choose_folder(cx);
+        // Start a job beside everything else, so that the app goes on working:
+        cx.spawn_in(window, async move |app, cx| {
+            // Wait for the writer.
+            let chosen = chosen.await;
+            // Then, if the app is still there:
+            let _ = app.update_in(cx, |app, window, cx| {
+                // The picker is gone now.
+                app.choosing = false;
+                // See what they chose:
+                app.open_chosen(chosen, window, cx);
+            });
+        })
+        // Let the job finish by itself.
+        .detach();
+    }
+
+    // Opens the folder that was chosen in the picker.
+    fn open_chosen(
+        // This object, which we may change.
+        &mut self,
+        // What came out of the picker.
+        chosen: Result<Option<PathBuf>>,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives nothing back.
+    ) {
+        // See what it was:
+        let folder = match chosen {
+            // a folder,
+            Ok(Some(folder)) => folder,
+            // nothing, so leave everything as it is,
+            Ok(None) => return,
+            // or a picker that didn't work, so say why.
+            Err(problem) => return self.refuse("That didn’t work", problem, window, cx),
+        };
+        // If it isn't a project:
+        if let Err(problem) = self.library.check(&folder) {
+            // See if we could look inside it at all:
+            let heading = match std::fs::read_dir(&folder) {
+                // if so, there is no project in it,
+                Ok(_) => "This isn’t a Zamysel project",
+                // and if not, we can't tell.
+                Err(_) => "This folder can’t be opened",
+            };
+            // Say so, and stop here.
+            return self.refuse(heading, problem, window, cx);
+        }
+        // If the words cannot be saved yet:
+        if !self.leave(window, cx) {
+            // Stay here. The writing page says what went wrong.
+            return;
+        }
+        // Open it. If that fails:
+        if let Err(problem) = self.show_project(&folder, window, cx) {
+            // Say why.
+            self.refuse("This project can’t be opened", problem, window, cx);
+        }
+    }
+
+    // Opens the window that says why a folder couldn't be opened.
+    fn refuse(
+        // This object, which we may change.
+        &mut self,
+        // What it says at the top.
+        heading: &'static str,
+        // What went wrong.
+        problem: String,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives nothing back.
+    ) {
+        // Make something that can hold the keyboard.
+        let focus = cx.focus_handle();
+        // Give it the keyboard, so that nothing is typed in the story behind it.
+        focus.focus(window, cx);
+        // Remember what to show.
+        self.refused = Some(Refused {
+            // The words at the top,
+            heading,
+            // what went wrong,
+            problem,
+            // and the thing that holds the keyboard.
+            focus,
+        });
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // Closes that window, and gives the keyboard back to the page.
+    fn close_refused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // If it isn't open:
+        if self.refused.take().is_none() {
+            // Stop here.
+            return;
+        }
+        // It depends on the page:
+        let has_field = match &self.page {
+            // at home, a name may be half typed,
+            Page::Home(home) => home.update(cx, |page, cx| page.focus_name(window, cx)),
+            // and while writing, there is the story:
+            Page::Writing(writing) => {
+                // Put the cursor back in it.
+                writing.update(cx, |page, cx| page.focus_editor(window, cx));
+                // Answer yes.
+                true
+            }
+        };
+        // If nothing on the page has the keyboard:
+        if !has_field {
+            // Take it, so that the shortcuts work.
+            self.focus.focus(window, cx);
+        }
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // Draws that window, if it is open.
+    fn refused_window(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // Look at what to show, or draw nothing if there isn't anything.
+        let refused = self.refused.as_ref()?;
+        // Draw it in the middle of the page:
+        Some(dialog(
+            // The box, with:
+            dialog_box(refused.heading)
+                // Let it hold the keyboard.
+                .track_focus(&refused.focus)
+                // When a key is pressed:
+                .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                    // It depends on the key:
+                    match event.keystroke.key.as_str() {
+                        // Escape closes the window,
+                        "escape" => app.close_refused(window, cx),
+                        // and Enter does what the bright button does.
+                        "enter" => app.choose_folder(window, cx),
+                        // Ignore anything else.
+                        _ => {}
+                    }
+                }))
+                // Put this inside it:
+                .child(
+                    // Start a box.
+                    div()
+                        // Leave 24 points of space below it.
+                        .mb(px(24.))
+                        // Make each line 1.45 times as tall as its letters.
+                        .line_height(relative(1.45))
+                        // Make the text or picture soft white.
+                        .text_color(rgb(TEXT_SOFT))
+                        // Write what went wrong.
+                        .child(refused.problem.clone()),
+                )
+                // Put this inside it:
+                .child(
+                    // The row of buttons, with:
+                    dialog_buttons()
+                        // Cancel, which closes the window,
+                        .child(
+                            // when it is clicked,
+                            cancel_button().on_click(
+                                // and changes nothing,
+                                cx.listener(|app, _, window, cx| app.close_refused(window, cx)),
+                            ),
+                        )
+                        // and a bright button,
+                        .child(
+                            // which says what it does,
+                            main_button("choose-another", "Choose another folder").on_click(
+                                // and shows the picker again.
+                                cx.listener(|app, _, window, cx| app.choose_folder(window, cx)),
+                            ),
+                        ),
+                ),
+        ))
     }
 
     // Goes home, once the writer's words are safe.
     fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the window about a folder, if it is open.
+        self.close_refused(window, cx);
         // Stay on the page if the words couldn't be saved.
         if matches!(self.page, Page::Writing(_)) && self.leave(window, cx) {
             // Show the home page with no message.
@@ -174,6 +412,8 @@ impl Zamysel {
 
     /// Cmd-N: a new project at home, a new scene while writing.
     fn new_thing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the window about a folder, if it is open.
+        self.close_refused(window, cx);
         // It depends on the page:
         match &self.page {
             // at home, ask for the name of a new project,
@@ -185,6 +425,8 @@ impl Zamysel {
 
     // Turns typewriter mode on or off.
     fn toggle_typewriter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the window about a folder, if it is open.
+        self.close_refused(window, cx);
         // Only do this on the writing page.
         if let Page::Writing(writing) = &self.page {
             // Ask the page to do it, and keep its answer.
@@ -238,6 +480,8 @@ impl Render for Zamysel {
             .track_focus(&self.focus)
             // When New is asked for, make something new.
             .on_action(cx.listener(|app, _: &New, window, cx| app.new_thing(window, cx)))
+            // When Open Folder is asked for, let the writer choose one.
+            .on_action(cx.listener(|app, _: &OpenFolder, window, cx| app.choose_folder(window, cx)))
             // When Go to Home is asked for, go home.
             .on_action(cx.listener(|app, _: &GoHome, window, cx| app.go_home(window, cx)))
             // When Quit is asked for:
@@ -262,5 +506,7 @@ impl Render for Zamysel {
                     // Put the writing page in.
                     .child(writing.clone()),
             })
+            // The window about a folder that couldn't be opened, on top of the page.
+            .children(self.refused_window(cx))
     }
 }

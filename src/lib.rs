@@ -4,6 +4,8 @@
 pub mod goals;
 // The idea, tags, goal and notes of a scene.
 pub mod notes;
+// The list of projects kept outside the Zamysel folder.
+pub mod places;
 // What the home page knows about a project.
 pub mod project;
 // Numbers about the writing, like sentences and reading time.
@@ -27,6 +29,8 @@ pub mod home;
 pub mod manage;
 // The panel on the right.
 pub mod panel;
+// The Mac's own window for choosing a folder.
+pub mod picker;
 // The goals and stats at the bottom of it.
 pub mod progress;
 // Colours and shared pieces.
