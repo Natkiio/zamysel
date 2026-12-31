@@ -634,6 +634,35 @@ impl Render for Zamysel {
             .text_size(px(16.))
             // Let it hold the keyboard.
             .track_focus(&self.focus)
+            // Let the title bar be placed from its corners.
+            .relative()
+            // The title bar goes behind the page, so buttons on it still work.
+            .child(
+                // Start a box.
+                div()
+                    // Name it “title-bar”.
+                    .id("title-bar")
+                    // Let our tests find it.
+                    .test_support()
+                    // Place it ourselves,
+                    .absolute()
+                    // at the top,
+                    .top_0()
+                    // from the left edge
+                    .left_0()
+                    // to the right edge.
+                    .right_0()
+                    // Make it as tall as the bar with the title.
+                    .h(px(44.))
+                    // When it is clicked:
+                    .on_click(|event, window, _| {
+                        // if that was the second click of a double-click,
+                        if event.click_count() == 2 {
+                            // do what the Mac's settings say, which is usually to fill the screen.
+                            window.titlebar_double_click();
+                        }
+                    }),
+            )
             // When New is asked for, make something new.
             .on_action(cx.listener(|app, _: &New, window, cx| app.new_thing(window, cx)))
             // When Open Folder is asked for, let the writer choose one.

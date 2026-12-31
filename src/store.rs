@@ -34,6 +34,8 @@ use crate::{
     project::{Project, RECENT_LIMIT},
     // our small questions about words,
     text::{count_words, last_sentence},
+    // and the panels beside the writing.
+    widths::Side,
 };
 
 // The file that holds a project's settings.
@@ -447,6 +449,12 @@ struct Settings {
     order: Vec<String>,
     /// The writer closed the panel on the right.
     panel_closed: bool,
+    /// The writer closed the list of scenes on the left.
+    sidebar_closed: bool,
+    /// How wide the writer made the list of scenes, if they changed it.
+    sidebar_width: Option<f32>,
+    /// The same for the panel on the right.
+    panel_width: Option<f32>,
     // Whether typewriter mode is on.
     typewriter: bool,
     /// Anything a newer Zamysel wrote is kept as it was.
@@ -613,6 +621,45 @@ impl OpenProject {
         self.settings.panel_closed = !open;
         // Save the settings, and say whether that worked.
         self.write_settings()
+    }
+
+    // Tells whether the list of scenes on the left is open.
+    pub fn sidebar_open(&self) -> bool {
+        // It is, unless it was closed.
+        !self.settings.sidebar_closed
+    }
+
+    // Opens or closes the list of scenes, and remembers it.
+    pub fn set_sidebar_open(&mut self, open: bool) -> Result<()> {
+        // Keep the choice.
+        self.settings.sidebar_closed = !open;
+        // Save the settings, and say whether that worked.
+        self.write_settings()
+    }
+
+    /// How wide the writer wants a panel to be.
+    pub fn width(&self, side: Side) -> f32 {
+        // Look in the settings:
+        let width = match side {
+            // for the list of scenes,
+            Side::Left => self.settings.sidebar_width,
+            // or for the panel on the right.
+            Side::Right => self.settings.panel_width,
+        };
+        // If nothing is there use the usual width, and keep to the limits.
+        side.allowed(width.unwrap_or(side.usual()))
+    }
+
+    /// Changes how wide a panel is, or puts it back to the usual width with
+    /// `None`. It isn't saved until `write_settings`, as it changes quickly.
+    pub fn set_width(&mut self, side: Side, width: Option<f32>) {
+        // Keep it in the settings:
+        match side {
+            // for the list of scenes,
+            Side::Left => self.settings.sidebar_width = width,
+            // or for the panel on the right.
+            Side::Right => self.settings.panel_width = width,
+        }
     }
 
     // Tells whether typewriter mode is on.
@@ -2016,6 +2063,45 @@ mod tests {
             // the tags are back too.
             ["Three/New.md"]
         );
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that the panels are as the writer left them.
+    fn panels_are_remembered() {
+        // Start with the small book.
+        let (_dir, folder, mut project) = small_book();
+        // A quick way to see both widths:
+        let widths = |project: &OpenProject| {
+            // the left one, and the right one.
+            (project.width(Side::Left), project.width(Side::Right))
+        };
+        // Both start with their usual width,
+        assert_eq!(widths(&project), (240., 280.));
+        // and the list of scenes is open.
+        assert!(project.sidebar_open());
+        // Make the list of scenes wider,
+        project.set_width(Side::Left, Some(320.));
+        // and close it, which saves both.
+        project.set_sidebar_open(false).unwrap();
+        // Open the project again.
+        let mut project = OpenProject::open(&folder).unwrap();
+        // It is still closed,
+        assert!(!project.sidebar_open());
+        // and its width is remembered for later. The other one is as it was.
+        assert_eq!(widths(&project), (320., 280.));
+        // Put it back to the usual width.
+        project.set_width(Side::Left, None);
+        // That works too.
+        assert_eq!(project.width(Side::Left), 240.);
+        // Someone writes strange widths in the file, one of them a whole number.
+        let text = "title = \"Book\"\nsidebar_width = 9000\npanel_width = -1.5\n";
+        // Put them there.
+        fs::write(folder.join(SETTINGS_FILE), text).unwrap();
+        // Open the project again.
+        let project = OpenProject::open(&folder).unwrap();
+        // The nearest allowed widths are used.
+        assert_eq!(widths(&project), (400., 240.));
     }
 
     // The next function is a test.

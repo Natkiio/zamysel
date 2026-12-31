@@ -28,6 +28,8 @@ pub mod text;
 pub mod trash;
 // Typewriter mode.
 pub mod typewriter;
+// How wide the panels are.
+pub mod widths;
 
 // What you see, drawn with GPUI.
 pub mod app;

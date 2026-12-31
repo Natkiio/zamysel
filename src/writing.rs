@@ -55,6 +55,8 @@ use crate::{
     style::*,
     // the rules for tags,
     tags,
+    // and how wide the panels are.
+    widths::{self, Side},
 };
 
 // Takes a shared file, so that nobody else can use it at the same time.
@@ -102,6 +104,8 @@ pub struct WritingPage {
     book_notes: Entity<BookNotes>,
     /// Whether that page is shown, in place of the open scene.
     pub(crate) showing_notes: bool,
+    /// The edge of a panel that is being dragged, if there is one.
+    resizing: Option<Resizing>,
     // Keeps us listening for news from it.
     _notes_events: Subscription,
     // The open scene, with its boxes.
@@ -148,6 +152,18 @@ pub(crate) struct OpenFile {
     path: PathBuf,
     // Where its notes were.
     notes: PathBuf,
+}
+
+/// The edge of a panel, while it is being dragged.
+struct Resizing {
+    // Which panel it belongs to.
+    side: Side,
+    /// Where the mouse was.
+    from: Pixels,
+    /// How wide the panel was then.
+    width: f32,
+    /// It has moved, so there is something to save.
+    moved: bool,
 }
 
 /// Everything read from disk for a scene, before any of it is shown.
@@ -413,6 +429,8 @@ impl WritingPage {
                 book_notes,
                 // which isn't shown yet,
                 showing_notes: false,
+                // no edge being dragged,
+                resizing: None,
                 // what we listen to in it,
                 _notes_events: notes_events,
                 // its counts,
@@ -511,6 +529,16 @@ impl WritingPage {
         let on = self.shown_tag.as_ref().is_some_and(|t| tags::same(t, tag));
         // If it is, choose none. If not, choose it.
         self.shown_tag = (!on).then(|| tag.to_string());
+        // The scenes are listed on the left, so open that if it is closed.
+        if !on
+            // This is whether it is.
+            && !self.project.sidebar_open()
+            // Try to open it. If the choice can't be saved:
+            && let Err(problem) = self.project.set_sidebar_open(true)
+        {
+            // Show the writer what went wrong.
+            self.notice = Some(problem);
+        }
         // Close the list of tags.
         self.listing_tags = false;
         // Bring everything up to date.
@@ -1211,8 +1239,271 @@ impl WritingPage {
         cx.notify();
     }
 
+    // Opens or closes the list of scenes on the left.
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close any menu that belongs to it.
+        self.cancel(window, cx);
+        // Take the opposite of what it is now.
+        let open = !self.project.sidebar_open();
+        // Save the choice. If that fails:
+        if let Err(problem) = self.project.set_sidebar_open(open) {
+            // Show the writer what went wrong.
+            self.notice = Some(problem);
+        }
+        // Put the cursor back in the story.
+        self.focus_editor(window, cx);
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    /// How much room there is for the panels and the writing.
+    fn space(window: &Window) -> f32 {
+        // It is the window's width, without the 12 points at both sides.
+        f32::from(window.viewport_size().width) - 24.
+    }
+
+    /// How wide the panels are drawn. One that isn't shown is `None`.
+    fn widths(&self, window: &Window) -> (Option<f32>, Option<f32>) {
+        // See if the list of scenes is open.
+        let left = self.project.sidebar_open();
+        // The panel is about one scene, so it isn't beside the page with all the notes.
+        let right = self.project.panel_open() && !self.showing_notes;
+        // Take the widths that the writer wants,
+        let left = left.then(|| self.project.width(Side::Left));
+        // for both of them,
+        let right = right.then(|| self.project.width(Side::Right));
+        // and make them fit.
+        widths::fit(Self::space(window), left, right)
+    }
+
+    // The mouse went down on a panel's edge.
+    fn start_resizing(
+        // The page, which we may change.
+        &mut self,
+        // Which panel it is.
+        side: Side,
+        // Where, and how many times.
+        event: &MouseDownEvent,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives back nothing.
+    ) {
+        // Leave the keyboard where it is,
+        window.prevent_default();
+        // and keep the click to ourselves.
+        cx.stop_propagation();
+        // Ask for this to be drawn again.
+        cx.notify();
+        // If it is a double-click:
+        if event.click_count == 2 {
+            // go back to the usual width,
+            self.project.set_width(side, None);
+            // save that,
+            self.save_widths();
+            // and stop here.
+            return;
+        }
+        // See how wide both are now.
+        let (left, right) = self.widths(window);
+        // Take the right one of the two.
+        let width = match side {
+            // This is the list of scenes,
+            Side::Left => left,
+            // and this the panel.
+            Side::Right => right,
+        };
+        // Remember where we started:
+        self.resizing = width.map(|width| Resizing {
+            // with this panel,
+            side,
+            // here,
+            from: event.position.x,
+            // when it was this wide.
+            width,
+            // Nothing has changed yet.
+            moved: false,
+        });
+    }
+
+    // The mouse moved while it holds an edge.
+    fn resize(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // If the button isn't down any more, we missed the end of it.
+        if event.pressed_button != Some(MouseButton::Left) {
+            // End it now,
+            self.stop_resizing(cx);
+            // and stop here.
+            return;
+        }
+        // See how wide both are now.
+        let (left, right) = self.widths(window);
+        // If no edge is held, there is nothing to do.
+        let Some(resizing) = &mut self.resizing else {
+            // Stop here.
+            return;
+        };
+        // See how far the mouse is from where it started.
+        let by = f32::from(event.position.x - resizing.from);
+        // Work out the new width:
+        let (wanted, other) = match resizing.side {
+            // moving right makes the list of scenes wider,
+            Side::Left => (resizing.width + by, right),
+            // and the panel narrower.
+            Side::Right => (resizing.width - by, left),
+        };
+        // Keep to the limits.
+        let width = widths::dragged(resizing.side, wanted, Self::space(window), other);
+        // If it hasn't moved at all yet, wait until it does.
+        if by == 0. && !resizing.moved {
+            // Stop here.
+            return;
+        }
+        // There is something to save now.
+        resizing.moved = true;
+        // Keep the new width.
+        self.project.set_width(resizing.side, Some(width));
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // The mouse let go of the edge.
+    fn stop_resizing(&mut self, cx: &mut Context<Self>) {
+        // If it was moved:
+        if self.resizing.take().is_some_and(|resizing| resizing.moved) {
+            // remember the new width.
+            self.save_widths();
+        }
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // Saves how wide the panels are.
+    fn save_widths(&mut self) {
+        // Try it. If that fails:
+        if let Err(problem) = self.project.write_settings() {
+            // Show the writer what went wrong.
+            self.notice = Some(problem);
+        }
+    }
+
+    /// The edge of a panel, to drag. It shows a line when the mouse is over it.
+    fn edge(&self, side: Side, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // See if this one is being dragged.
+        let held = matches!(&self.resizing, Some(resizing) if resizing.side == side);
+        // Work out how far it is from its side of the window, without half its own width.
+        let away = px(12. + width - 5.);
+        // Pick a name for it.
+        let id = match side {
+            // This is the list of scenes,
+            Side::Left => "sidebar-edge",
+            // and this the panel.
+            Side::Right => "panel-edge",
+        };
+        // Start a box.
+        div()
+            // Give it that name.
+            .id(id)
+            // Let our tests find it.
+            .test_support()
+            // Let the line know when the mouse is over it.
+            .group("edge")
+            // Keep the mouse away from what is behind it.
+            .occlude()
+            // Place it ourselves,
+            .absolute()
+            // from the top
+            .top_0()
+            // to the bottom of the panel.
+            .bottom(px(12.))
+            // Measure from its own side:
+            .map(|edge| match side {
+                // the left,
+                Side::Left => edge.left(away),
+                // or the right.
+                Side::Right => edge.right(away),
+            })
+            // Make it wide enough to catch easily.
+            .w(px(10.))
+            // Lay its contents out in a line,
+            .flex()
+            // in the middle.
+            .justify_center()
+            // Show the pointer for making things wider.
+            .cursor(CursorStyle::ResizeLeftRight)
+            // Put the line in it:
+            .child(
+                // Start a box.
+                div()
+                    // Make it 2 points wide,
+                    .w(px(2.))
+                    // and as tall as the panel.
+                    .h_full()
+                    // Fill it with a strong colour.
+                    .bg(color(TYPING))
+                    // Hide it, unless it is being dragged
+                    .opacity(if held { 1. } else { 0. })
+                    // or the mouse is over it.
+                    .group_hover("edge", |line| line.opacity(1.)),
+            )
+            // When the mouse goes down on it, start dragging.
+            .on_mouse_down(
+                // This is for the left button.
+                MouseButton::Left,
+                // This is how to do that.
+                cx.listener(move |page, event, window, cx| {
+                    // Say which side it is.
+                    page.start_resizing(side, event, window, cx)
+                }),
+            )
+    }
+
+    /// Covers the window while an edge is dragged, and follows the mouse.
+    fn resizing_cover(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        // If nothing is being dragged, there is nothing to draw.
+        self.resizing.as_ref()?;
+        // Take a handle on this page.
+        let page = cx.entity();
+        // Listen to the whole window, as the mouse may even leave it:
+        let follow = move |_, _, window: &mut Window, _: &mut App| {
+            // take another handle, for when the mouse moves.
+            let moving = page.clone();
+            // When it does:
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                // each move comes by twice, so only use it once,
+                if phase == DispatchPhase::Capture {
+                    // and move the edge.
+                    moving.update(cx, |page, cx| page.resize(event, window, cx));
+                }
+            });
+            // When the button comes up:
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                // this comes by twice as well,
+                if phase == DispatchPhase::Capture {
+                    // and ends the dragging.
+                    page.update(cx, |page, cx| page.stop_resizing(cx));
+                }
+            });
+        };
+        // Draw it:
+        Some(
+            // Start a box.
+            div()
+                // Keep the mouse away from what is behind it.
+                .occlude()
+                // Put it on top of the rest,
+                .absolute()
+                // and cover the whole window.
+                .inset_0()
+                // Keep showing the pointer for making things wider.
+                .cursor(CursorStyle::ResizeLeftRight)
+                // This listens, and draws nothing.
+                .child(canvas(|_, _, _| (), follow).size_full()),
+        )
+    }
+
     // Draws the list of scenes on the left.
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Start with a box for the list.
         let mut list = div()
             // Name it “scenes”.
@@ -1268,8 +1559,8 @@ impl WritingPage {
         }
         // Start a box.
         div()
-            // Make it 240 points wide.
-            .w(px(240.))
+            // Make it as wide as the writer wants.
+            .w(px(width))
             // Never squash or stretch it.
             .flex_none()
             // Make it as tall as it can be.
@@ -2017,16 +2308,14 @@ impl Render for WritingPage {
         self.refresh_name(window, cx);
         // See if typewriter mode is on.
         let typewriter = self.project.typewriter();
-        // The panel is about one scene, so it isn't beside the page with all the notes.
-        let panel = self.project.panel_open() && !self.showing_notes;
-        // Work out how much room messages have to leave at each side:
-        let (left, right) = match (typewriter, panel) {
-            // in typewriter mode, almost none,
-            (true, _) => (24., 24.),
-            // with both panels open, room for both,
-            (false, true) => (264., 304.),
-            // and with only the left one, room for that.
-            (false, false) => (264., 24.),
+        // Work out how wide the panels are.
+        let (sidebar, panel) = self.widths(window);
+        // Work out how much room messages have to leave beside a panel:
+        let beside = |width: Option<f32>| match width {
+            // enough for the panel, unless typewriter mode hides it,
+            Some(width) if !typewriter => px(24. + width),
+            // or almost none.
+            _ => px(24.),
         };
         // Start a box.
         div()
@@ -2090,6 +2379,8 @@ impl Render for WritingPage {
                                 .test_support()
                                 // Place it freely, on top of the rest.
                                 .absolute()
+                                // A double-click on it isn't for the title bar.
+                                .occlude()
                                 // Place it 88 points from the left edge.
                                 .left(px(88.))
                                 // Place it 9 points from the top edge.
@@ -2107,6 +2398,41 @@ impl Render for WritingPage {
                                 // which goes to the home page when it is clicked.
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(HomeRequested))),
                         )
+                        // The button for the list of scenes:
+                        .child(
+                            // Start a box.
+                            div()
+                                // Name it “toggle-sidebar”.
+                                .id("toggle-sidebar")
+                                // Let our tests find it.
+                                .test_support()
+                                // Place it freely, on top of the rest.
+                                .absolute()
+                                // A double-click on it isn't for the title bar.
+                                .occlude()
+                                // Place it next to the house,
+                                .left(px(118.))
+                                // 7 points from the top edge.
+                                .top(px(7.))
+                                // Leave 4 points inside it, on every side.
+                                .p(px(4.))
+                                // Round its corners by 6 points.
+                                .rounded(px(6.))
+                                // Show the hand pointer over it.
+                                .cursor_pointer()
+                                // Fill it with the pointed-at colour while the mouse is over it.
+                                .hover(|style| style.bg(color(HOVER)))
+                                // Put the “panel-left” picture in it.
+                                .child(icon("icons/panel-left.svg"))
+                                // When it is clicked,
+                                .on_click(
+                                    // on this page,
+                                    cx.listener(|page, _, window, cx| {
+                                        // open or close the list of scenes.
+                                        page.toggle_sidebar(window, cx)
+                                    }),
+                                ),
+                        )
                         // The page with all the notes has no panel to open or close.
                         .when(!self.showing_notes, |bar| {
                             // The other pages have a button for it:
@@ -2119,6 +2445,8 @@ impl Render for WritingPage {
                                     .test_support()
                                     // Place it freely, on top of the rest.
                                     .absolute()
+                                    // A double-click on it isn't for the title bar.
+                                    .occlude()
                                     // Place it 12 points from the right edge.
                                     .right(px(12.))
                                     // Place it 7 points from the top edge.
@@ -2168,8 +2496,10 @@ impl Render for WritingPage {
                     .px(px(12.))
                     // Leave 12 points inside it, at the bottom.
                     .pb(px(12.))
-                    // The list of scenes on the left.
-                    .child(self.sidebar(cx))
+                    // Let the edges of the panels be placed from its corners.
+                    .relative()
+                    // The list of scenes on the left, if it is open.
+                    .children(sidebar.map(|width| self.sidebar(width, cx)))
                     // Then the page to write on,
                     .child(
                         // Start a box.
@@ -2193,13 +2523,13 @@ impl Render for WritingPage {
                             }),
                     )
                     // If the panel is open:
-                    .when(panel, |row| {
+                    .when_some(panel, |row, width| {
                         // Add it on the right.
                         row.child(
                             // Start a box.
                             div()
-                                // Make it 280 points wide.
-                                .w(px(280.))
+                                // Make it as wide as the writer wants.
+                                .w(px(width))
                                 // Never squash or stretch it.
                                 .flex_none()
                                 // Make it as tall as it can be.
@@ -2216,6 +2546,10 @@ impl Render for WritingPage {
                                 .child(self.progress.clone()),
                         )
                     })
+                    // The edge of the list of scenes goes on top,
+                    .children(sidebar.map(|width| self.edge(Side::Left, width, cx)))
+                    // and so does the edge of the panel.
+                    .children(panel.map(|width| self.edge(Side::Right, width, cx)))
                     // Turn it into a general piece of the page.
                     .into_any_element()
             })
@@ -2228,9 +2562,9 @@ impl Render for WritingPage {
                     // Place it 24 points from the bottom edge.
                     .bottom(px(24.))
                     // Leave room on the left.
-                    .left(px(left))
+                    .left(beside(sidebar))
                     // Leave room on the right.
-                    .right(px(right))
+                    .right(beside(panel))
                     // Lay its contents out in a line.
                     .flex()
                     // Stack them from top to bottom.
@@ -2248,6 +2582,8 @@ impl Render for WritingPage {
             .children(self.menu(cx))
             // The list of tags, if it is open.
             .children(self.tag_list(cx))
+            // The cover for dragging an edge, if that is going on.
+            .children(self.resizing_cover(cx))
     }
 }
 
