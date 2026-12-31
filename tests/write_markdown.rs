@@ -306,6 +306,36 @@ fn main() {
     println!("typing one letter: {:?}", start.elapsed() / letters);
     // They are all there.
     assert!(writer.text().starts_with(&"a".repeat(100)));
+    // Time finding words that are there thousands of times.
+    let start = Instant::now();
+    // Look for them.
+    writer.acts(|editor, _, cx| editor.update(cx, |editor, cx| editor.search("the", false, cx)));
+    // Say how long that took.
+    println!("finding: {:?}", start.elapsed());
+    // Time typing while the bar is open.
+    let start = Instant::now();
+    // Type a letter.
+    writer.types("b");
+    // Say how long that took.
+    println!("typing while finding: {:?}", start.elapsed());
+    // Time replacing them all.
+    let start = Instant::now();
+    // Do it.
+    writer.acts(|editor, window, cx| {
+        // Tell the box,
+        editor.update(cx, |editor, cx| {
+            // which says that something was replaced.
+            assert!(editor.replace_found("a", true, window, cx))
+        })
+    });
+    // Say how long that took.
+    println!("replacing all: {:?}", start.elapsed());
+    // They are all gone.
+    assert!(!writer.text().contains("the "));
+    // One step takes it all back.
+    writer.presses("cmd-z");
+    // The scene is as it was.
+    assert!(writer.text().ends_with(&long));
     // Say that everything worked.
     println!("write_markdown: ok");
 }

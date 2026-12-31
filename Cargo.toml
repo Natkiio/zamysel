@@ -10,6 +10,7 @@ jiff = "1.1.1" # dates; the UI toolkit already uses it
 markdown = "1.0.0" # finds bold, italics and headings; the UI toolkit already uses it
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+unicode-normalization = "0.1.24" # finds é however it was typed
 unicode-segmentation = "1.14.0" # moves the cursor by whole letters and words; the UI toolkit already uses it
 
 [target.'cfg(target_os = "macos")'.dependencies]

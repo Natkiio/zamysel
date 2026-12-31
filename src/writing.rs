@@ -28,7 +28,9 @@ use gpui_kit::{
 // Borrow these from our own files:
 use crate::{
     // the box for the story, and what it tells us,
-    editor::{Edited, Editor},
+    editor::{CloseMenu, Edited, Editor},
+    // the bar for finding words,
+    find_bar::{FindBar, FindClosed},
     // the goals,
     goals::{self, Goals},
     // what goes on in the scene list,
@@ -86,6 +88,12 @@ pub struct WritingPage {
     shown_tag: Option<String>,
     /// The list of all tags is open.
     pub(crate) listing_tags: bool,
+    /// The bar for finding words, which keeps what was last looked for.
+    pub(crate) find_bar: Entity<FindBar>,
+    /// Whether that bar is open.
+    pub(crate) finding: bool,
+    // Listens for the bar asking to be closed.
+    _find_events: Subscription,
     // The open scene, with its boxes.
     scene: OpenScene,
     // The counts for it.
@@ -351,10 +359,32 @@ impl WritingPage {
                     ProgressEvent::Done => page.focus_editor(window, cx),
                 },
             );
+            // Open the scene.
+            let scene = OpenScene::new(files, project.typewriter(), false, window, cx);
+            // Make the bar for finding words in it.
+            let find_bar = cx.new(|cx| FindBar::new(scene.editor.clone(), window, cx));
+            // When it asks to be closed, close it.
+            let find_events = cx.subscribe_in(
+                // Listen to the bar,
+                &find_bar,
+                // in this window.
+                window,
+                // When it says so:
+                |page: &mut Self, _, _: &FindClosed, window, cx| {
+                    // The cursor goes to what was found.
+                    page.stop_finding(window, cx)
+                },
+            );
             // Put the page together:
             let mut page = Self {
                 // the open scene,
-                scene: OpenScene::new(files, project.typewriter(), false, window, cx),
+                scene,
+                // the bar for finding words,
+                find_bar,
+                // which is closed,
+                finding: false,
+                // Go on listening to it.
+                _find_events: find_events,
                 // its counts,
                 stats,
                 // the stats and goals,
@@ -698,6 +728,12 @@ impl WritingPage {
                 let typewriter = self.project.typewriter();
                 // Make its boxes.
                 self.scene = OpenScene::new(files, typewriter, self.markdown, window, cx);
+                // Take its story, and whether words are being looked for.
+                let (editor, finding) = (self.scene.editor.clone(), self.finding);
+                // Look for them in this scene too.
+                self.find_bar
+                    // It looks in the new story.
+                    .update(cx, |bar, cx| bar.show_editor(editor, finding, window, cx));
                 // This is the open scene now.
                 self.current = index;
                 // Write that down, and say so if it fails.
@@ -921,6 +957,71 @@ impl WritingPage {
     pub(crate) fn name(&self) -> &Entity<InputState> {
         // It belongs to the open scene.
         &self.scene.name
+    }
+
+    /// Opens the bar for finding words, or goes back to it.
+    pub fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close any menu.
+        self.cancel(window, cx);
+        // Take the story,
+        let editor = self.scene.editor.read(cx);
+        // and see if the writer is in it.
+        let writing = editor.focus_handle(cx).is_focused(window) || !self.finding;
+        // Take what is selected there.
+        let selected = editor.story().selection();
+        // Look for it, if it is a few words on one line.
+        let words = (writing && !selected.is_empty() && selected.start.line == selected.end.line)
+            // Take those words.
+            .then(|| editor.story().words(selected));
+        // The bar is open now.
+        self.finding = true;
+        // Get it ready.
+        self.find_bar
+            // It gets the keyboard.
+            .update(cx, |bar, cx| bar.open(words, window, cx));
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    /// Goes to the next place with the words, or back. Opens the bar if it's closed.
+    pub fn find_next(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // If the bar is closed:
+        if !self.finding {
+            // It is open now.
+            self.finding = true;
+            // Look for what was looked for last time.
+            self.find_bar
+                // It keeps the words it has.
+                .update(cx, |bar, cx| bar.open(None, window, cx));
+            // Start from the cursor.
+            self.scene
+                // Take the story,
+                .editor
+                // and tell it.
+                .update(cx, |editor, _| editor.look_from_cursor(back));
+        }
+        // Go there.
+        self.find_bar.update(cx, |bar, cx| bar.go(back, cx));
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // Closes the bar and goes back to the story.
+    fn stop_finding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It is closed now.
+        self.finding = false;
+        // If the writer is already in the story, the cursor stays where it is.
+        let away = !self.scene.editor.focus_handle(cx).is_focused(window);
+        // Otherwise it goes to what was found.
+        self.scene
+            // Take the story,
+            .editor
+            // and tell it to stop looking.
+            .update(cx, |editor, cx| editor.stop_search(away, window, cx));
+        // Put the keyboard in the story.
+        self.focus_editor(window, cx);
+        // Ask for this to be drawn again.
+        cx.notify();
     }
 
     /// Whether the Markdown symbols are shown.
@@ -1606,6 +1707,27 @@ impl WritingPage {
             })
     }
 
+    // Draws the bar for finding words, with some space around it, if it is open.
+    pub(crate) fn find_row(&self) -> Option<impl IntoElement + use<>> {
+        // If it is open:
+        self.finding.then(|| {
+            // Start a box.
+            div()
+                // Never squash or stretch it.
+                .flex_none()
+                // Lay its contents out in a line,
+                .flex()
+                // in the middle.
+                .justify_center()
+                // Leave 12 points inside it, on the left and right,
+                .px(px(12.))
+                // and 8 points under the bar.
+                .pb(px(8.))
+                // Put the bar in it.
+                .child(self.find_bar.clone())
+        })
+    }
+
     // Draws the page to write on.
     fn page(&self) -> impl IntoElement {
         // Take the chapter's name.
@@ -1614,10 +1736,8 @@ impl WritingPage {
         div()
             // Let it take up the free space.
             .flex_1()
-            // Let it shrink in width if it has to.
-            .min_w_0()
-            // Make it as tall as it can be.
-            .h_full()
+            // Let it shrink in height if it has to.
+            .min_h_0()
             // Lay its contents out in a line.
             .flex()
             // Stack them from top to bottom.
@@ -1722,6 +1842,16 @@ impl Render for WritingPage {
                     cx.stop_propagation();
                 }
             }))
+            // When Escape is pressed in the story:
+            .on_action(cx.listener(|page, _: &CloseMenu, window, cx| {
+                // If the bar for finding words is open:
+                match page.finding {
+                    // close it,
+                    true => page.stop_finding(window, cx),
+                    // or let someone else have the key.
+                    false => cx.propagate(),
+                }
+            }))
             // Lay its contents out in a line.
             .flex()
             // Stack them from top to bottom.
@@ -1815,7 +1945,13 @@ impl Render for WritingPage {
             // Under the bar, if typewriter mode is on,
             .child(if typewriter {
                 // draw its page.
-                self.typewriter_page(window, cx).into_any_element()
+                div()
+                    // with the bar for finding words above it, if it is open,
+                    .children(self.find_row())
+                    // and the page under it.
+                    .child(self.typewriter_page(window, cx))
+                    // Make it the same kind of thing as the other way.
+                    .into_any_element()
             } else {
                 // Start a box.
                 div()
@@ -1831,8 +1967,25 @@ impl Render for WritingPage {
                     .pb(px(12.))
                     // The list of scenes on the left.
                     .child(self.sidebar(cx))
-                    // The page to write on.
-                    .child(self.page())
+                    // Then the page to write on,
+                    .child(
+                        // Start a box.
+                        div()
+                            // Let it take up the free space.
+                            .flex_1()
+                            // Let it shrink in width if it has to.
+                            .min_w_0()
+                            // Make it as tall as it can be.
+                            .h_full()
+                            // Lay its contents out in a line.
+                            .flex()
+                            // Stack them from top to bottom.
+                            .flex_col()
+                            // with the bar for finding words above it, if it is open.
+                            .children(self.find_row())
+                            // Put the page under it.
+                            .child(self.page()),
+                    )
                     // If the panel is open:
                     .when(self.project.panel_open(), |row| {
                         // Add it on the right.

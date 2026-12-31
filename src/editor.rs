@@ -25,6 +25,8 @@ use gpui_kit::{
 
 // Borrow our own code:
 use crate::{
+    // the finding of words,
+    find::Finder,
     // what is in a line,
     markdown::Body,
     // the text and the cursor,
@@ -279,6 +281,20 @@ struct Laid {
     top: Pixels,
     // Whether it is faded, as another paragraph is being written.
     faded: bool,
+    // The found words in it that the writer is at.
+    here: Option<Range<usize>>,
+}
+
+// What is being looked for in the story.
+struct Search {
+    // What finds the words, and knows every place where they are.
+    finder: Finder,
+    // Where to look from.
+    from: Spot,
+    // The one the writer is at, by its number.
+    current: Option<usize>,
+    // Whether the page follows that one, and not the cursor.
+    leads: bool,
 }
 
 // How far the story is scrolled, shared with the scrollbar.
@@ -345,6 +361,22 @@ impl ScrollbarHandle for Scroll {
 }
 
 // What a paragraph can tell us.
+impl Search {
+    // Every place with the words.
+    fn found(&self) -> &[Range<Spot>] {
+        // The finder knows them.
+        self.finder.found()
+    }
+
+    // The number of the first place after where we look from. If there is none,
+    // it is the number of places.
+    fn after(&self) -> usize {
+        // The places are in order, so skip those before it.
+        self.found().partition_point(|part| part.start < self.from)
+    }
+}
+
+// What a prepared paragraph can tell.
 impl Laid {
     // How tall it is.
     fn height(&self) -> Pixels {
@@ -463,6 +495,8 @@ pub struct Editor {
     goal: Option<Pixels>,
     // The mouse button is held down, so moving selects.
     dragging: bool,
+    // What is being looked for, while the Find bar is open.
+    search: Option<Search>,
 }
 
 // What it tells the page: the text has changed.
@@ -512,8 +546,10 @@ impl Editor {
             menu: None,
             // no place to aim for,
             goal: None,
-            // and no mouse button held down.
+            // no mouse button held down,
             dragging: false,
+            // and nothing to look for.
+            search: None,
         }
     }
 
@@ -529,6 +565,8 @@ impl Editor {
         self.story.show_symbols(symbols);
         // Show it.
         self.moved(window, cx);
+        // Other words are shown now, so look again.
+        self.search_again();
     }
 
     /// Turns typewriter mode on or off.
@@ -588,6 +626,222 @@ impl Editor {
         }
         // Show it.
         self.moved(window, cx);
+        // If the text is different and something is being looked for:
+        if self.story.edits() != before {
+            // Look again.
+            self.search_again();
+        }
+    }
+
+    /// Looks for words, and goes to the first ones after the cursor.
+    pub fn search(&mut self, words: &str, match_case: bool, cx: &mut Context<Self>) {
+        // Look from where the last search was,
+        let from = match &self.search {
+            // if there is one,
+            Some(search) => search.from,
+            // or from the cursor, or the start of what is selected.
+            None => self.story.selection().start,
+        };
+        // Remember what to look for:
+        self.search = Some(Search {
+            // the words, and whether capitals matter,
+            finder: Finder::new(words, match_case),
+            // and where to start.
+            from,
+            // Nothing is found yet, so we are at none of it,
+            current: None,
+            // but the page will follow it.
+            leads: true,
+        });
+        // Look for them.
+        self.search_again();
+        // Show where they are.
+        self.show_found(cx);
+    }
+
+    /// Stops looking. With `select`, the words we are at are selected.
+    pub fn stop_search(&mut self, select: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Take what was looked for, or stop if there was nothing.
+        let Some(search) = self.search.take() else {
+            // There is nothing to do.
+            return;
+        };
+        // If we are at one of the places, and asked to go there:
+        if select && let Some(here) = search.current {
+            // Select it.
+            self.story.select(search.found()[here].clone());
+            // Forget where the cursor wanted to be.
+            self.goal = None;
+        }
+        // Show it.
+        self.moved(window, cx);
+    }
+
+    /// Which of the found places we are at, counted from 1, and how many there are.
+    pub fn found(&self) -> Option<(usize, usize)> {
+        // Take the search,
+        let search = self.search.as_ref()?;
+        // and count.
+        Some((search.current? + 1, search.found().len()))
+    }
+
+    /// Looks from the cursor, so that the next place is the first one after it.
+    /// With `back`, what is selected is skipped the other way.
+    pub fn look_from_cursor(&mut self, back: bool) {
+        // Take what is selected, or the cursor.
+        let selected = self.story.selection();
+        // If something is being looked for:
+        if let Some(search) = &mut self.search {
+            // Look from its start or its end,
+            search.from = if back { selected.start } else { selected.end };
+            // and not from the place we were at.
+            search.leads = false;
+        }
+    }
+
+    /// Goes to the next place, or back to the one before. After the last comes the first.
+    pub fn go_to_found(&mut self, back: bool, cx: &mut Context<Self>) {
+        // Take the search, and where we are in it:
+        let Some((search, here)) = self.search.as_mut().and_then(|search| {
+            // the number of the place,
+            let here = search.current?;
+            // with the search.
+            Some((search, here))
+        }) else {
+            // If nothing was found, there is nowhere to go.
+            return;
+        };
+        // Count the places.
+        let count = search.found().len();
+        // Choose the next one:
+        let next = match (search.leads, back) {
+            // the one after this,
+            (true, false) => here + 1,
+            // the one before, which is the same as nearly all the way round,
+            (true, true) => here + count - 1,
+            // or, if the cursor was moved since, the first one after the cursor,
+            (false, false) => search.after(),
+            // or the last one before it.
+            (false, true) => search.after() + count - 1,
+        };
+        // Go round at the ends.
+        let next = next % count;
+        // We are there now,
+        search.current = Some(next);
+        // so look from there from now on,
+        search.from = search.found()[next].start;
+        // and let the page follow it.
+        search.leads = true;
+        // Show it.
+        self.show_found(cx);
+    }
+
+    /// Puts other words in place of the ones we are at, or of all of them.
+    /// Hands back whether anything was replaced.
+    pub fn replace_found(
+        // This object, which we may change.
+        &mut self,
+        // The new words.
+        new: &str,
+        // Whether to replace all of them.
+        all: bool,
+        // The window we are in.
+        window: &mut Window,
+        // The connection to the app, for this object.
+        cx: &mut Context<Self>,
+        // It gives back yes or no.
+    ) -> bool {
+        // Take the search, and where we are in it:
+        let Some((search, here)) = self.search.as_ref().and_then(|search| {
+            // the number of the place,
+            let here = search.current?;
+            // with the search.
+            Some((search, here))
+        }) else {
+            // If nothing was found, there is nothing to replace.
+            return false;
+        };
+        // Choose what to replace:
+        let (parts, cursor) = match all {
+            // everything, with the cursor after the one we are at,
+            true => (search.found().to_vec(), here),
+            // or only that one.
+            false => (vec![search.found()[here].clone()], 0),
+        };
+        // Do it, as one change.
+        self.change(|story| story.replace_parts(&parts, new, cursor), window, cx);
+        // Go on to the next place.
+        self.show_found(cx);
+        // Something was replaced.
+        true
+    }
+
+    /// Takes back the last change.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tell the story:
+        self.change(
+            // do it, and never mind if there is nothing to do.
+            |story| {
+                // Take it back.
+                story.undo();
+            },
+            // The page needs these to show it.
+            window,
+            // This is the last of them.
+            cx,
+        );
+    }
+
+    /// Does the last change again.
+    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tell the story:
+        self.change(
+            // do it, and never mind if there is nothing to do.
+            |story| {
+                // Do it again.
+                story.redo();
+            },
+            // The page needs these to show it.
+            window,
+            // This is the last of them.
+            cx,
+        );
+    }
+
+    // Finds the words again, after the text or the search changed.
+    fn search_again(&mut self) {
+        // If something is being looked for:
+        if let Some(search) = &mut self.search {
+            // Find every place.
+            search.finder.look(self.story.lines());
+            // Count them.
+            let count = search.found().len();
+            // Be at the first one after where we look from, or at none if there are none.
+            search.current = (count > 0).then(|| search.after() % count);
+        }
+    }
+
+    // Brings the place we are at into view.
+    fn show_found(&mut self, cx: &mut Context<Self>) {
+        // If something is being looked for:
+        if let Some(search) = &mut self.search {
+            // Let the page follow it, if there is any.
+            search.leads = search.current.is_some();
+            // Bring it into view,
+            self.follow = search.leads;
+            // and in typewriter mode to the middle.
+            self.held = false;
+        }
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
+    // The place we are at, if the page should follow it.
+    fn leading(&self) -> Option<Range<Spot>> {
+        // Take the search, if it leads.
+        let search = self.search.as_ref().filter(|search| search.leads)?;
+        // Take the place we are at.
+        Some(search.found()[search.current?].clone())
     }
 
     // Shows where the cursor is now.
@@ -596,6 +850,13 @@ impl Editor {
         self.follow = true;
         // In typewriter mode, back to the middle.
         self.held = false;
+        // If something is being looked for:
+        if let Some(search) = &mut self.search {
+            // Look from the cursor from now on,
+            search.from = self.story.cursor();
+            // and let the page follow the cursor.
+            search.leads = false;
+        }
         // Close the format menu.
         self.menu = None;
         // Show the cursor, and start blinking from there.
@@ -871,10 +1132,15 @@ impl Editor {
             // and get them ready.
             self.laid
                 // Its colour is worked out below.
-                .push(lay_out(&line.body, false, bounds.size.width, window));
+                .push(lay_out(&line.body, false, None, bounds.size.width, window));
         }
         // Put the ones at the end back.
         self.laid.extend(old.drain(old.len() - back..));
+        // Find the place that the writer is at, if words are being looked for.
+        let here = self.search.as_ref().and_then(|search| {
+            // Take it from the list.
+            Some(search.found()[search.current?].clone())
+        });
         // Find what is selected.
         let selected = self.story.selection();
         // Start at the top.
@@ -884,11 +1150,16 @@ impl Editor {
             // in typewriter mode, only the paragraph being written is bright,
             let bright = (selected.start.line..=selected.end.line).contains(&line);
             // and the others are faded.
-            let faded = self.typewriter && !bright;
+            // but while finding words, nothing is faded.
+            let faded = self.typewriter && !bright && self.search.is_none();
+            // See if the found words that we are at are in this one.
+            let place = here.as_ref().filter(|part| part.start.line == line);
+            // If so, see where.
+            let place = place.map(|part| part.start.at..part.end.at);
             // If this one has the wrong colour:
-            if laid.faded != faded {
+            if laid.faded != faded || laid.here != place {
                 // Get it ready again.
-                *laid = lay_out(&laid.body, faded, bounds.size.width, window);
+                *laid = lay_out(&laid.body, faded, place, bounds.size.width, window);
             }
             // It starts here,
             laid.top = top;
@@ -898,7 +1169,7 @@ impl Editor {
 
         // See how far it is scrolled now.
         let mut scroll = self.scroll.by();
-        // Find the cursor's row.
+        // Find the row of the cursor, or of the words that were found.
         let (y, height) = self.cursor_row();
         // See if the cursor should be brought into view.
         let follow = std::mem::take(&mut self.follow);
@@ -908,6 +1179,12 @@ impl Editor {
         if self.typewriter && !self.held {
             // Put the cursor's row in the middle.
             scroll = y + height / 2. - middle;
+        } else if follow && self.leading().is_some() {
+            // If found words are out of sight:
+            if y < scroll || y + height > scroll + bounds.size.height {
+                // Put them in the middle of the box, so that the words around them show.
+                scroll = y + (height - bounds.size.height) / 2.;
+            }
         } else if follow {
             // If not, scroll up if it is above the box, or down if it is below.
             scroll = scroll.min(y).max(y + height - bounds.size.height);
@@ -937,8 +1214,12 @@ impl Editor {
 
     // Finds how far down the cursor's row is, and how tall.
     fn cursor_row(&self) -> (Pixels, Pixels) {
-        // Find the cursor's place.
-        let spot = self.story.cursor();
+        // Take the start of the found words if the page follows those, or the cursor.
+        let spot = self
+            // if the page follows them,
+            .leading()
+            // or else the cursor.
+            .map_or(self.story.cursor(), |part| part.start);
         // Find its paragraph.
         let laid = &self.laid[spot.line];
         // Count the rows above it.
@@ -948,6 +1229,62 @@ impl Editor {
             // and this is how tall.
             laid.row_height,
         )
+    }
+
+    // Colours the words that were found, where they can be seen.
+    fn paint_found(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        // Take the search, or stop if there is none.
+        let Some(search) = &self.search else {
+            // There is nothing to colour.
+            return;
+        };
+        // See how far down the story the box starts,
+        let top = self.scroll.by();
+        // and which line is the first in sight.
+        let first = self
+            // Skip the paragraphs
+            .laid
+            // that end above it.
+            .partition_point(|laid| laid.top + laid.height() < top);
+        // Skip the places above it.
+        let skip = search
+            // Look in the places,
+            .found()
+            // and pass the ones above it.
+            .partition_point(|part| part.start.line < first);
+        // Go through the rest:
+        for (n, part) in search.found().iter().enumerate().skip(skip) {
+            // Once they are below the box,
+            if self.laid[part.start.line].top > top + bounds.size.height {
+                // stop.
+                break;
+            }
+            // Choose the colour: the place we are at is stronger.
+            let shade = if search.current == Some(n) {
+                // The strong one,
+                FOUND_HERE
+            } else {
+                // or the soft one.
+                FOUND
+            };
+            // Go through the rows it covers:
+            for row in self.covered(part.clone()) {
+                // Where words end just as a row does, nothing is left for the next row.
+                if row.size.width == px(0.) {
+                    // Skip that.
+                    continue;
+                }
+                // make it a little lower than the row and a little wider than the words,
+                let place = Bounds::new(
+                    // starting here,
+                    row.origin + point(px(-1.), px(2.)),
+                    // and this big.
+                    row.size + size(px(2.), px(-4.)),
+                );
+                // and colour it, with round corners.
+                window.paint_quad(fill(place, color(shade)).corner_radii(px(3.)));
+            }
+        }
     }
 
     // Finds the places on the page that some words cover, one for each row.
@@ -1073,7 +1410,19 @@ impl Editor {
 }
 
 // Gets one paragraph ready to be drawn.
-fn lay_out(body: &Rc<Body>, faded: bool, width: Pixels, window: &mut Window) -> Laid {
+fn lay_out(
+    // What is in it,
+    body: &Rc<Body>,
+    // whether it is faded,
+    faded: bool,
+    // the found words in it that the writer is at,
+    here: Option<Range<usize>>,
+    // how wide it can be,
+    width: Pixels,
+    // and the window it is for.
+    window: &mut Window,
+    // It gives back the paragraph.
+) -> Laid {
     // Take the font of the page. The story and its headings use it too.
     let font = window.text_style().font();
     // Choose the size of the letters and of a row:
@@ -1093,7 +1442,7 @@ fn lay_out(body: &Rc<Body>, faded: bool, width: Pixels, window: &mut Window) -> 
         _ => FontWeight::SEMIBOLD,
     };
     // Go through the pieces:
-    let runs = body.pieces.iter().map(|piece| {
+    let runs = body.pieces.iter().flat_map(|piece| {
         // start with the usual font,
         let mut font = font.clone();
         // and make it bold,
@@ -1114,28 +1463,47 @@ fn lay_out(body: &Rc<Body>, faded: bool, width: Pixels, window: &mut Window) -> 
             // or keep them straight.
             FontStyle::Normal
         };
-        // Describe the piece:
-        TextRun {
+        // Choose its colour:
+        let usual = match (faded, piece.look.symbol) {
+            // it is faded if another paragraph is being written,
+            (true, _) => FADED,
+            // quiet for symbols,
+            (_, true) => TEXT_MUTED,
+            // and the main colour for words.
+            _ => TEXT,
+        };
+        // Find where the piece starts and ends.
+        let (start, end) = (piece.shown, piece.shown + piece.source.len());
+        // The found words have their own colour, so find where they are in it,
+        let found = here.clone().unwrap_or(end..end);
+        // or put them at its end if they are somewhere else.
+        let (from, to) = (found.start.clamp(start, end), found.end.clamp(start, end));
+        // Cut the piece there: before them, the words themselves, and after them.
+        let parts = [
+            // Before them, the usual colour,
+            (from - start, usual),
+            // then their own,
+            (to - from, ON_FOUND),
+            // and the usual one again.
+            (end - to, usual),
+        ];
+        // Leave out the empty parts,
+        let parts = parts.into_iter().filter(|(len, _)| *len > 0);
+        // and describe the others:
+        parts.map(move |(len, shade)| TextRun {
             // how long it is,
-            len: piece.source.len(),
+            len,
             // its font,
-            font,
+            font: font.clone(),
             // its colour,
-            color: match (faded, piece.look.symbol) {
-                // which is faded if another paragraph is being written,
-                (true, _) => color(FADED).into(),
-                // quiet for symbols,
-                (_, true) => color(TEXT_MUTED).into(),
-                // and the main colour for words,
-                _ => color(TEXT).into(),
-            },
+            color: color(shade).into(),
             // and no lines or colours behind it.
             background_color: None,
             // Nothing under it,
             underline: None,
             // and nothing through it.
             strikethrough: None,
-        }
+        })
     });
     // Gather them in a list.
     let runs: Vec<_> = runs.collect();
@@ -1178,8 +1546,10 @@ fn lay_out(body: &Rc<Body>, faded: bool, width: Pixels, window: &mut Window) -> 
         row_height,
         // no place yet, as that comes later,
         top: px(0.),
-        // and whether it is faded.
+        // whether it is faded,
         faded,
+        // and the found words in it.
+        here,
     }
 }
 
@@ -1836,12 +2206,16 @@ impl Element for Words {
             // If anything is:
             if !selection.is_empty() {
                 // Go through the rows it covers:
-                for row in entity.read(cx).covered(selection) {
+                for row in entity.read(cx).covered(selection.clone()) {
                     // and colour each.
                     window.paint_quad(fill(row, color(SELECTED)));
                 }
-            } else if focus.is_focused(window) && entity.read(cx).lit {
-                // If not, and we have the keyboard, find the cursor.
+            }
+            // Colour the words that were found.
+            entity.read(cx).paint_found(bounds, window);
+            // If nothing is selected, and we have the keyboard, and the cursor is showing:
+            if selection.is_empty() && focus.is_focused(window) && entity.read(cx).lit {
+                // Find the cursor.
                 let editor = entity.read(cx);
                 // It is where nothing is selected.
                 if let Some(place) = editor.covered(selection).first() {

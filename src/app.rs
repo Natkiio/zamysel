@@ -42,8 +42,14 @@ gpui_kit::actions!(
         ShowMarkdown,
         // use the colours of paper,
         LightMode,
-        // or use the dark ones.
-        DarkMode
+        // use the dark ones,
+        DarkMode,
+        // find words in the scene,
+        Find,
+        // go to the next place with them,
+        FindNext,
+        // or go back to the one before.
+        FindPrevious
     ]
 );
 
@@ -63,6 +69,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-t", TypewriterMode, None),
         // Cmd-Shift-M shows or hides the Markdown symbols.
         KeyBinding::new("cmd-shift-m", ShowMarkdown, None),
+        // Cmd-F finds words,
+        KeyBinding::new("cmd-f", Find, None),
+        // also from a text box, where the toolkit has another use for it.
+        KeyBinding::new("cmd-f", Find, Some("Input")),
+        // Cmd-G goes to the next place,
+        KeyBinding::new("cmd-g", FindNext, None),
+        // and Cmd-Shift-G to the one before.
+        KeyBinding::new("cmd-shift-g", FindPrevious, None),
     ]);
     // Give it the keys for writing too.
     editor::bind_keys(cx);
@@ -82,6 +96,15 @@ pub fn set_menus(typewriter: bool, markdown: bool, cx: &mut App) {
             MenuItem::action("Open Folder…", OpenFolder),
             // and Go to Home.
             MenuItem::action("Go to Home", GoHome),
+        ]),
+        // The Find menu:
+        Menu::new("Find").items([
+            // find words in this scene,
+            MenuItem::action("Find in Scene…", Find),
+            // go to the next place with them,
+            MenuItem::action("Find Next", FindNext),
+            // or to the one before.
+            MenuItem::action("Find Previous", FindPrevious),
         ]),
         // The Format menu, with:
         Menu::new("Format").items([
@@ -540,6 +563,22 @@ impl Zamysel {
         set_menus(typewriter, markdown, cx);
     }
 
+    // Opens the bar for finding words, or goes on or back with it.
+    fn find(&mut self, back: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        // Close the message about a folder, if there is one.
+        self.close_refused(window, cx);
+        // Only while writing:
+        if let Page::Writing(writing) = &self.page {
+            // tell the page.
+            writing.update(cx, |page, cx| match back {
+                // Go on or back,
+                Some(back) => page.find_next(back, window, cx),
+                // or open the bar.
+                None => page.find(window, cx),
+            });
+        }
+    }
+
     // Shows or hides the Markdown symbols.
     fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Close the window about a folder, if it is open.
@@ -623,6 +662,18 @@ impl Render for Zamysel {
                     .on_action(cx.listener(|app, _: &TypewriterMode, window, cx| {
                         // turn it on or off.
                         app.toggle_typewriter(window, cx)
+                    }))
+                    // When Find is asked for, open the bar.
+                    .on_action(cx.listener(|app, _: &Find, window, cx| app.find(None, window, cx)))
+                    // When Find Next is asked for:
+                    .on_action(cx.listener(|app, _: &FindNext, window, cx| {
+                        // go on,
+                        app.find(Some(false), window, cx)
+                    }))
+                    // and when Find Previous is asked for:
+                    .on_action(cx.listener(|app, _: &FindPrevious, window, cx| {
+                        // go back.
+                        app.find(Some(true), window, cx)
                     }))
                     // When the Markdown symbols are asked for,
                     .on_action(cx.listener(|app, _: &ShowMarkdown, window, cx| {

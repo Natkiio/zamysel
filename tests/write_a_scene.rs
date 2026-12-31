@@ -143,6 +143,53 @@ impl Writer {
         found
     }
 
+    /// What something says to screen readers.
+    fn reads(&mut self, id: &'static str) -> String {
+        // Nothing is read yet.
+        let mut text = String::new();
+        // Look at what is on the page.
+        self.acts(|window, _| {
+            // Take its label.
+            text = window.find(id).label().unwrap_or_default().to_string()
+        });
+        // Hand it back.
+        text
+    }
+
+    /// The middle of the strongest found words, in points from the top.
+    fn found_row(&mut self) -> Option<f32> {
+        // Draw the page.
+        self.acts(|_, _| {});
+        // Take a picture of it.
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // See how many dots there are to a point.
+        let scale = picture.height() as f32 / 820.;
+        // Find every row with that strong yellow in it:
+        let rows = picture.enumerate_pixels().filter(|(_, _, dot)| {
+            // take the colours of the dot,
+            let [red, green, blue, _] = dot.0;
+            // which has much red, less green and little blue.
+            red > 215 && (150..200).contains(&green) && blue < 90
+        });
+        // Take how far down each is.
+        let rows: Vec<_> = rows.map(|(_, y, _)| y as f32 / scale).collect();
+        // The middle is between the first and the last.
+        Some((rows.first()? + rows.last()?) / 2.)
+    }
+
+    /// The found words are in the middle of the window.
+    fn found_is_in_the_middle(&mut self) {
+        // Find them.
+        let middle = self.found_row().expect("found words in sight");
+        // Check that.
+        assert!(
+            // It may be off by a few points.
+            (middle - 410.).abs() < 4.,
+            // If it is further off, say where it is.
+            "the found words are at {middle}"
+        );
+    }
+
     /// Whether the page is dark, going by its top left corner.
     fn page_is_dark(&mut self) -> bool {
         // Draw the page.
@@ -627,6 +674,8 @@ fn main() {
     writes_markdown();
     // Then light mode.
     writes_on_paper();
+    // Then finding and replacing words.
+    finds_words();
     // Then tags.
     tags_scenes();
     // Then projects from other folders.
@@ -1243,6 +1292,280 @@ fn writes_on_paper() {
     let mut writer = Writer::opens_zamysel(&library);
     // It is still light.
     assert!(!writer.page_is_dark());
+}
+
+/// Finds and replaces words in a scene, in every way there is.
+fn finds_words() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The first scene will be here.
+    let scene = library.join("Book/Chapter 1/Scene 1.md");
+    // A way to read it.
+    let read = || fs::read_to_string(&scene).unwrap();
+    // This is what is written in it.
+    let text = "“You told her,” Anna said.\n\n“I *told* her.”\n\nToldher.\n\n“You **told her** everything.”";
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+    // Write the scene, with its symbols.
+    writer.types(text);
+    // Go to its start.
+    writer.presses("cmd-up");
+    // Wait until it is saved.
+    writer.waits(2);
+    // It is all there.
+    assert_eq!(read(), text);
+
+    // Open the bar.
+    writer.presses("cmd-f");
+    // It is there.
+    assert!(writer.sees("find-bar"));
+    // It says nothing yet.
+    assert_eq!(writer.reads("find-count"), "");
+    // Look for some words, with other capitals.
+    writer.types("TOLD her");
+    // There are three, also where they are partly italic.
+    assert_eq!(writer.reads("find-count"), "1 of 3");
+    // Press Enter.
+    writer.presses("enter");
+    // That is the next one.
+    assert_eq!(writer.reads("find-count"), "2 of 3");
+    // Save a picture called “25-find”.
+    writer.takes_picture("25-find");
+    // Go on twice.
+    writer.presses("cmd-g");
+    // This is the second time.
+    writer.presses("cmd-g");
+    // After the last comes the first.
+    assert_eq!(writer.reads("find-count"), "1 of 3");
+    // Go back from there.
+    writer.presses("shift-enter");
+    // Before the first comes the last.
+    assert_eq!(writer.reads("find-count"), "3 of 3");
+    // Click the arrow up.
+    writer.clicks("find-previous");
+    // That goes back too.
+    assert_eq!(writer.reads("find-count"), "2 of 3");
+    // Let capitals matter.
+    writer.clicks("match-case");
+    // Nothing is written like that.
+    assert_eq!(writer.reads("find-count"), "No matches");
+    // Save a picture called “26-find-nothing”.
+    writer.takes_picture("26-find-nothing");
+    // Go on, which does nothing.
+    writer.presses("enter");
+    // Let capitals not matter again.
+    writer.clicks("match-case");
+    // All three are back.
+    assert_eq!(writer.reads("find-count"), "2 of 3");
+    // Wait, in case something would be saved.
+    writer.waits(2);
+    // Finding never changes the text.
+    assert_eq!(read(), text);
+
+    // Close the bar.
+    writer.presses("escape");
+    // It is gone.
+    assert!(!writer.sees("find-bar"));
+    // Type over what was found, which is selected.
+    writer.types("saw");
+    // Wait until it is saved.
+    writer.waits(2);
+    // It was the second place.
+    assert!(read().contains("“I saw.”"), "{}", read());
+    // Take that back.
+    writer.presses("cmd-z");
+    // Wait until it is saved.
+    writer.waits(2);
+    // Only one step was needed, so finding isn't something to undo.
+    assert_eq!(read(), text);
+
+    // Double-click-like: select the first word of the scene.
+    writer.presses("cmd-up");
+    // Go past the quote mark.
+    writer.presses("right");
+    // Select “You”.
+    writer.presses("alt-shift-right");
+    // Open the bar.
+    writer.presses("cmd-f");
+    // It looks for that word.
+    assert_eq!(writer.reads("find-count"), "1 of 2");
+    // Look for the first words again.
+    writer.types("told her");
+    // Open the box for new words.
+    writer.clicks("find-more");
+    // It has the keyboard, so type them.
+    writer.types("warned her");
+    // Save a picture called “27-replace”.
+    writer.takes_picture("27-replace");
+    // Replace the first one.
+    writer.presses("enter");
+    // Two are left, and we are at the next.
+    assert_eq!(writer.reads("find-count"), "1 of 2");
+    // Replace the others.
+    writer.clicks("replace-all");
+    // There are none left.
+    assert_eq!(writer.reads("find-count"), "No matches");
+    // Wait until it is saved.
+    writer.waits(2);
+    // The words still look the way they did.
+    let new = "“You warned her,” Anna said.\n\n“I *warned her*.”\n\nToldher.\n\n“You **warned her** everything.”";
+    // They are in the file.
+    assert_eq!(read(), new);
+    // Take back the last step, with the cursor still in the bar.
+    writer.presses("cmd-z");
+    // Both are back.
+    assert_eq!(writer.reads("find-count"), "1 of 2");
+    // Take back the first one too.
+    writer.presses("cmd-z");
+    // All three are back.
+    assert_eq!(writer.reads("find-count"), "1 of 3");
+    // Wait until it is saved.
+    writer.waits(2);
+    // The text is as it was.
+    assert_eq!(read(), text);
+    // Do both again.
+    writer.presses("cmd-shift-z");
+    // This is the second.
+    writer.presses("cmd-shift-z");
+    // Wait until it is saved.
+    writer.waits(2);
+    // They are replaced again.
+    assert_eq!(read(), new);
+    // Take both back.
+    writer.presses("cmd-z");
+    // This is the first one.
+    writer.presses("cmd-z");
+    // Once more must not take back what was typed before.
+    writer.presses("cmd-z");
+    // Wait until it is saved.
+    writer.waits(2);
+    // The scene is still there.
+    assert_eq!(read(), text);
+    // Replace all of them again.
+    writer.clicks("replace-all");
+    // Go to the story.
+    writer.clicks("story");
+    // Take it back there.
+    writer.presses("cmd-z");
+    // Go to the bar.
+    writer.presses("cmd-f");
+    // Take back what was typed there, if anything.
+    writer.presses("cmd-z");
+    // Wait until it is saved.
+    writer.waits(2);
+    // That didn't touch the story.
+    assert_eq!(read(), text);
+
+    // Go to the other box and back.
+    writer.presses("tab");
+    // This is the way back.
+    writer.presses("tab");
+    // Select what is in it.
+    writer.presses("cmd-a");
+    // Look for a word that is typed next.
+    writer.types("tram");
+    // It isn't there yet.
+    assert_eq!(writer.reads("find-count"), "No matches");
+    // Go to the story, below its last line.
+    writer.clicks("story");
+    // Go to the end.
+    writer.presses("cmd-down");
+    // Write the word.
+    writer.types(" A tram.");
+    // It is found straight away.
+    assert_eq!(writer.reads("find-count"), "1 of 1");
+    // Press Escape in the story.
+    writer.presses("escape");
+    // That closes the bar too.
+    assert!(!writer.sees("find-bar"));
+    // Type something.
+    writer.types("!");
+    // Wait until it is saved.
+    writer.waits(2);
+    // The cursor had stayed where the writer was.
+    assert!(read().ends_with(" A tram.!"), "{}", read());
+
+    // Find the next one, with the bar closed.
+    writer.presses("cmd-g");
+    // The bar opens with the last words.
+    assert_eq!(writer.reads("find-count"), "1 of 1");
+    // Make a new scene.
+    writer.presses("cmd-n");
+    // The bar stays, and looks in this one.
+    assert_eq!(writer.reads("find-count"), "No matches");
+    // Go back to the first scene.
+    writer.clicks(("scene", 0usize));
+    // It is found again there.
+    assert_eq!(writer.reads("find-count"), "1 of 1");
+    // Look for the symbols, which are hidden.
+    writer.presses("cmd-f");
+    // They are typed like this.
+    writer.types("*told*");
+    // So they aren't found.
+    assert_eq!(writer.reads("find-count"), "No matches");
+    // Show the symbols.
+    writer.presses("cmd-shift-m");
+    // Now they are.
+    assert_eq!(writer.reads("find-count"), "1 of 1");
+    // Hide them again.
+    writer.presses("cmd-shift-m");
+
+    // Turn typewriter mode on.
+    writer.presses("cmd-shift-t");
+    // Look for the words that are there three times.
+    writer.presses("cmd-f");
+    // Type them.
+    writer.types("told her");
+    // They are found.
+    assert!(writer.reads("find-count").ends_with("of 3"));
+    // Save a picture called “28-find-typewriter”.
+    writer.takes_picture("28-find-typewriter");
+    // Go through all of them:
+    for _ in 0..3 {
+        // on to the next.
+        writer.presses("enter");
+        // It is in the middle of the window.
+        writer.found_is_in_the_middle();
+    }
+    // Close the bar.
+    writer.presses("escape");
+    // Go to the end of the line.
+    writer.presses("cmd-right");
+    // The other paragraphs are faded again.
+    writer.line_is_in_the_middle("after finding");
+    // Turn typewriter mode off.
+    writer.presses("cmd-shift-t");
+
+    // Write a long scene.
+    writer.presses("cmd-down");
+    // Paste many paragraphs,
+    let long = "\n\nA line about nothing at all.".repeat(60) + "\n\nThe needle.";
+    // like this.
+    writer.acts(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(long)));
+    // They are put at the end.
+    writer.presses("cmd-v");
+    // Go back to the start.
+    writer.presses("cmd-up");
+    // Look for the last word.
+    writer.presses("cmd-f");
+    // Type it.
+    writer.types("needle");
+    // Use light mode.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(LightMode), cx));
+    // It is found,
+    assert_eq!(writer.reads("find-count"), "1 of 1");
+    // and it can be seen, which this checks by its colour.
+    assert!(writer.found_row().is_some());
+    // Save a picture called “29-light-find-far”.
+    writer.takes_picture("29-light-find-far");
 }
 
 /// Adds and removes tags, and finds the scenes that have one.
