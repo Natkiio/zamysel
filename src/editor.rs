@@ -441,6 +441,8 @@ pub struct Editor {
     focus: FocusHandle,
     // The paragraphs, ready to be drawn.
     laid: Vec<Laid>,
+    // Whether they have the colours of light mode.
+    light: bool,
     // Where the box is on the page.
     bounds: Bounds<Pixels>,
     // How far the story is scrolled.
@@ -490,6 +492,8 @@ impl Editor {
             focus: cx.focus_handle(),
             // nothing ready to be drawn yet,
             laid: Vec::new(),
+            // in the colours of now,
+            light: is_light(),
             // no place on the page yet,
             bounds: Bounds::default(),
             // not scrolled,
@@ -828,13 +832,16 @@ impl Editor {
 
     // Gets the paragraphs ready to be drawn, but only the ones that changed.
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
-        // If the box has another width, every row can break somewhere else:
-        if bounds.size.width != self.bounds.size.width {
+        // If the box has another width, every row can break somewhere else.
+        // If light mode was switched, every colour is different:
+        if bounds.size.width != self.bounds.size.width || self.light != is_light() {
             // so start again.
             self.laid.clear();
         }
-        // Remember where the box is.
+        // Remember where the box is,
         self.bounds = bounds;
+        // and which colours it has.
+        self.light = is_light();
         // Take the lines of the story.
         let lines = self.story.lines();
         // Count the paragraphs at the start that are the same as before.
@@ -1116,11 +1123,11 @@ fn lay_out(body: &Rc<Body>, faded: bool, width: Pixels, window: &mut Window) -> 
             // its colour,
             color: match (faded, piece.look.symbol) {
                 // which is faded if another paragraph is being written,
-                (true, _) => rgb(FADED).into(),
+                (true, _) => color(FADED).into(),
                 // quiet for symbols,
-                (_, true) => rgb(TEXT_MUTED).into(),
-                // and white for words,
-                _ => rgb(TEXT).into(),
+                (_, true) => color(TEXT_MUTED).into(),
+                // and the main colour for words,
+                _ => color(TEXT).into(),
             },
             // and no lines or colours behind it.
             background_color: None,
@@ -1598,8 +1605,8 @@ impl Editor {
                 .rounded(px(6.))
                 // Show the hand pointer over it.
                 .cursor_pointer()
-                // Fill the chosen one with the chosen grey.
-                .when(n == chosen, |row| row.bg(rgb(SELECTED)))
+                // Fill the chosen one with the chosen colour.
+                .when(n == chosen, |row| row.bg(color(SELECTED)))
                 // The sign goes first,
                 .child(
                     // in a box
@@ -1623,8 +1630,8 @@ impl Editor {
                     div()
                         // with smaller letters,
                         .text_size(px(13.))
-                        // in quiet grey.
-                        .text_color(rgb(TEXT_MUTED))
+                        // in the quiet colour.
+                        .text_color(color(TEXT_MUTED))
                         // Write them.
                         .child(keys),
                 )
@@ -1688,8 +1695,8 @@ impl Editor {
                                 .right(px(10.))
                                 // Make it 1 point tall.
                                 .h(px(1.))
-                                // Fill it with the line grey.
-                                .bg(rgb(LINE)),
+                                // Fill it with the line colour.
+                                .bg(color(LINE)),
                         ),
                 ),
         ))
@@ -1831,7 +1838,7 @@ impl Element for Words {
                 // Go through the rows it covers:
                 for row in entity.read(cx).covered(selection) {
                     // and colour each.
-                    window.paint_quad(fill(row, rgb(SELECTED)));
+                    window.paint_quad(fill(row, color(SELECTED)));
                 }
             } else if focus.is_focused(window) && entity.read(cx).lit {
                 // If not, and we have the keyboard, find the cursor.
@@ -1846,7 +1853,7 @@ impl Element for Words {
                         size(px(2.), place.size.height - px(4.)),
                     );
                     // Put it on the page.
-                    window.paint_quad(fill(line, rgb(TEXT)));
+                    window.paint_quad(fill(line, color(CARET)));
                 }
             }
             // Take the paragraphs out for a moment.
@@ -1889,8 +1896,8 @@ impl Element for Words {
                     len: words.len(),
                     // in that font,
                     font: style.font(),
-                    // in quiet grey,
-                    color: rgb(TEXT_MUTED).into(),
+                    // in the quiet colour,
+                    color: color(TEXT_MUTED).into(),
                     // and no lines or colours behind them.
                     background_color: None,
                     // Nothing under them,
@@ -1928,7 +1935,7 @@ impl Element for Words {
                     size(row.size.width, px(1.)),
                 );
                 // under it.
-                window.paint_quad(fill(line, rgb(TEXT_MUTED)));
+                window.paint_quad(fill(line, color(TEXT_MUTED)));
             }
         });
     }

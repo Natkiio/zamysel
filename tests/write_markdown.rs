@@ -11,7 +11,7 @@ use zamysel::{
     // the box,
     editor::{Editor, bind_keys},
     // and our look.
-    style::{BACKGROUND, Icons, TEXT, set_theme},
+    style::{BACKGROUND, Icons, TEXT, color, set_theme},
 };
 
 // The page around the box.
@@ -28,9 +28,9 @@ impl Render for Page {
             // Leave some space around the text.
             .p(px(40.))
             // Fill it with the page colour.
-            .bg(rgb(BACKGROUND))
-            // Make the text white.
-            .text_color(rgb(TEXT))
+            .bg(color(BACKGROUND))
+            // Make the text the main text colour.
+            .text_color(color(TEXT))
             // Put the story in it.
             .child(self.0.clone())
     }
@@ -64,7 +64,7 @@ impl Writer {
             // start the toolkit,
             gpui_kit::init(cx);
             // use our colours,
-            set_theme(cx);
+            set_theme(false, cx);
             // and our keys.
             bind_keys(cx);
         });

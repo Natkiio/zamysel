@@ -86,6 +86,49 @@ impl Library {
         }
     }
 
+    // Where the settings of the whole app are kept: beside the list of projects.
+    fn settings(&self) -> PathBuf {
+        // Take the list's name,
+        let name = self.places.file_name().unwrap_or_default();
+        // and put “settings” in place of “projects”.
+        let name = name.to_string_lossy().replace("projects", "settings");
+        // It is in the same folder.
+        self.places.with_file_name(name)
+    }
+
+    /// Tells whether the writer chose light mode. If not, it is dark.
+    pub fn light(&self) -> bool {
+        // Read the settings, or use nothing if there are none.
+        let text = fs::read_to_string(self.settings()).unwrap_or_default();
+        // Turn them into a table, or use an empty one.
+        let settings: toml::Table = toml::from_str(&text).unwrap_or_default();
+        // See if it says so.
+        settings.get("theme").and_then(|theme| theme.as_str()) == Some("light")
+    }
+
+    /// Remembers whether the writer wants light mode.
+    pub fn set_light(&self, light: bool) -> Result<()> {
+        // Find the file.
+        let file = self.settings();
+        // Read what is there, or start with nothing.
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        // Keep any other settings in it.
+        let mut settings: toml::Table = toml::from_str(&text).unwrap_or_default();
+        // Choose the word for it.
+        let theme = if light { "light" } else { "dark" };
+        // Put it in.
+        settings.insert("theme".into(), theme.into());
+        // Turn it back into text.
+        let text = settings.to_string();
+        // Find the folder that the file goes in.
+        if let Some(folder) = file.parent() {
+            // Make sure that it is there.
+            fs::create_dir_all(folder).map_err(|e| problem("save its settings", e))?;
+        }
+        // Write the file safely.
+        write_safely(&file, &text).map_err(|e| problem("save its settings", e))
+    }
+
     // Tells whether a project is straight in the Zamysel folder.
     fn is_ours(&self, folder: &Path) -> bool {
         // See if the folder it is in is that one.
@@ -2500,5 +2543,33 @@ mod tests {
         OpenProject::open(&folder).unwrap();
         // The new part is still there.
         assert!(fs::read_to_string(settings).unwrap().contains("paper"));
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that light mode is remembered.
+    fn remembers_light_mode() {
+        // Make a temporary folder that cleans itself up.
+        let dir = tempfile::tempdir().unwrap();
+        // Use a list of projects in a folder that isn't there yet.
+        let places = dir.path().join("Settings/projects.toml");
+        // Keep the projects somewhere else.
+        let library = Library::new(dir.path().join("Zamysel"), places);
+        // It starts dark.
+        assert!(!library.light());
+        // Choose light.
+        library.set_light(true).unwrap();
+        // It is remembered.
+        assert!(library.light());
+        // This is the file.
+        let file = dir.path().join("Settings/settings.toml");
+        // Put something from a newer Zamysel in it.
+        fs::write(&file, "theme = \"light\"\nother = 1\n").unwrap();
+        // Choose dark.
+        library.set_light(false).unwrap();
+        // It is dark again,
+        assert!(!library.light());
+        // and the other setting is still there.
+        assert!(fs::read_to_string(&file).unwrap().contains("other = 1"));
     }
 }

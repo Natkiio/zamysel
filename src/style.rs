@@ -1,5 +1,8 @@
 //! Colours and small pieces shared by every page.
 
+// Borrow Rust's switch that every part of the app can look at.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 // Borrow these from the toolkit that draws the app:
 use gpui_kit::{
     // its dark and light looks,
@@ -16,49 +19,94 @@ gpui_kit::assets::icon_assets!(pub Icons, [
     Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings, Tag, Target, X,
 ]);
 
-// Behind everything.
-pub const BACKGROUND: u32 = 0x2e2f31;
-// The panels at the sides.
-pub const CARD: u32 = 0x353638;
-// Something the mouse is over.
-pub const HOVER: u32 = 0x3b3c3f;
-// Something that is chosen.
-pub const SELECTED: u32 = 0x4a4b4f;
-// Thin lines.
-pub const LINE: u32 = 0x5c5d5f;
-// Titles and the story: white.
-pub const TEXT: u32 = 0xffffff;
-// Text that is a little softer.
-pub const TEXT_SOFT: u32 = 0xebebeb;
-// Text that should stay quiet.
-pub const TEXT_MUTED: u32 = 0xaeafaf;
-/// Text at 30%, for everything but the paragraph being written.
-pub const FADED: u32 = 0x6d6d6f;
-// The bright buttons.
-pub const BUTTON: u32 = 0xe6e6e8;
-// A bright button with the mouse over it.
-pub const BUTTON_HOVER: u32 = 0xffffff;
-/// The filled part of a goal's bar.
-pub const BAR: u32 = 0xd5d6d8;
-// Yellow, for when something is wrong.
-pub const WARNING: u32 = 0xf0c674;
+/// A colour of the app: how it is in dark mode, and how it is on light paper.
+// Let it be copied.
+#[derive(Clone, Copy)]
+// The two numbers, dark first.
+pub struct Shade(u32, u32);
 
-/// Gives the toolkit's text fields our colours.
-pub fn set_theme(cx: &mut App) {
-    // Start from the toolkit's dark look.
-    Theme::change(ThemeMode::Dark, None, cx);
+// Whether light mode is on. Every page looks here for its colours.
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Tells whether light mode is on.
+pub fn is_light() -> bool {
+    // Look at the switch.
+    LIGHT.load(Ordering::Relaxed)
+}
+
+/// Picks the right one of a colour's two sides.
+pub fn color(shade: Shade) -> Rgba {
+    // It depends on the switch:
+    rgb(match is_light() {
+        // the second one is for paper,
+        true => shade.1,
+        // and the first one for the dark.
+        false => shade.0,
+    })
+}
+
+// Behind everything.
+pub const BACKGROUND: Shade = Shade(0x2e2f31, 0xfcfbf8);
+// The panels at the sides.
+pub const CARD: Shade = Shade(0x353638, 0xf3f0e9);
+// The box around the current project on the home page.
+pub const PROJECT: Shade = Shade(0x353638, 0xfffefa);
+// The line around that box, which only paper needs.
+pub const PROJECT_LINE: Shade = Shade(0x353638, 0xd5d1c8);
+// Menus and small windows on top of the page.
+pub const POPUP: Shade = Shade(0x3b3c3f, 0xfffefa);
+// Something the mouse is over.
+pub const HOVER: Shade = Shade(0x3b3c3f, 0xefebe2);
+// Something that is chosen.
+pub const SELECTED: Shade = Shade(0x4a4b4f, 0xeae5da);
+// Thin lines.
+pub const LINE: Shade = Shade(0x5c5d5f, 0xd5d1c8);
+// Titles and the story.
+pub const TEXT: Shade = Shade(0xffffff, 0x393731);
+// Text that is a little softer.
+pub const TEXT_SOFT: Shade = Shade(0xebebeb, 0x4a4740);
+// Text that should stay quiet.
+pub const TEXT_MUTED: Shade = Shade(0xaeafaf, 0x706c64);
+/// Everything but the paragraph being written, in typewriter mode.
+pub const FADED: Shade = Shade(0x6d6d6f, 0xb2b1ad);
+// The cursor in the story.
+pub const CARET: Shade = Shade(0xffffff, 0x726143);
+// The buttons that stand out.
+pub const BUTTON: Shade = Shade(0xe6e6e8, 0x393731);
+// One of those with the mouse over it.
+pub const BUTTON_HOVER: Shade = Shade(0xffffff, 0x24221e);
+/// The filled part of a goal's bar.
+pub const BAR: Shade = Shade(0xd5d6d8, 0x726143);
+// For when something is wrong.
+pub const WARNING: Shade = Shade(0xf0c674, 0x8a5a00);
+
+/// Switches between light and dark, and gives the toolkit's text fields our colours.
+pub fn set_theme(light: bool, cx: &mut App) {
+    // Turn the switch.
+    LIGHT.store(light, Ordering::Relaxed);
+    // Start from the toolkit's look that is closest:
+    let mode = match light {
+        // the light one,
+        true => ThemeMode::Light,
+        // or the dark one.
+        false => ThemeMode::Dark,
+    };
+    // Use it.
+    Theme::change(mode, None, cx);
     // Then change parts of it:
     let theme = Theme::global_mut(cx);
     // the background,
-    theme.background = rgb(BACKGROUND).into();
+    theme.background = color(BACKGROUND).into();
     // the text,
-    theme.foreground = rgb(TEXT).into();
+    theme.foreground = color(TEXT).into();
     // the blinking cursor,
-    theme.caret = rgb(TEXT).into();
-    // selected text, in see-through white,
-    theme.selection = rgba(0xffffff33).into();
-    // and the grey words in empty boxes.
-    theme.muted_foreground = rgb(TEXT_MUTED).into();
+    theme.caret = color(CARET).into();
+    // selected text, which lets a little of the page through,
+    theme.selection = rgba(if light { 0x72614333 } else { 0xffffff33 }).into();
+    // and the quiet words in empty boxes.
+    theme.muted_foreground = color(TEXT_MUTED).into();
+    // Draw every window again in the new colours.
+    cx.refresh_windows();
 }
 
 // Makes a picture.
@@ -71,8 +119,8 @@ pub fn icon(path: &'static str) -> Svg {
         .size(px(22.))
         // Never squash or stretch it.
         .flex_none()
-        // Make the text or picture white.
-        .text_color(rgb(TEXT))
+        // Make the text or picture the main text colour.
+        .text_color(color(TEXT))
 }
 
 /// Something that can be clicked, styled and given content.
@@ -104,13 +152,13 @@ pub fn main_button(id: &'static str, label: &'static str) -> impl Clickable {
         // Round its corners by 8 points.
         .rounded(px(8.))
         // Fill it with the bright button colour.
-        .bg(rgb(BUTTON))
-        // Fill it with full white while the mouse is over it.
-        .hover(|style| style.bg(rgb(BUTTON_HOVER)))
+        .bg(color(BUTTON))
+        // Fill it with the stronger button colour while the mouse is over it.
+        .hover(|style| style.bg(color(BUTTON_HOVER)))
         // Show the hand pointer over it.
         .cursor_pointer()
         // Make the text or picture the page colour.
-        .text_color(rgb(BACKGROUND))
+        .text_color(color(BACKGROUND))
         // Make the text fairly bold.
         .font_weight(FontWeight::SEMIBOLD)
         // Write its words.
@@ -128,26 +176,26 @@ pub fn notice(message: String) -> Div {
         // Round its corners by 8 points.
         .rounded(px(8.))
         // Fill it with the panel colour.
-        .bg(rgb(CARD))
+        .bg(color(CARD))
         // Draw a thin line around it.
         .border_1()
-        // Make that line the line grey.
-        .border_color(rgb(LINE))
+        // Make that line the line colour.
+        .border_color(color(LINE))
         // Make the text 14 points in size.
         .text_size(px(14.))
-        // Make the text or picture the warning yellow.
-        .text_color(rgb(WARNING))
+        // Make the text or picture the warning colour.
+        .text_color(color(WARNING))
         // Write the message.
         .child(message)
 }
 
-/// The back and front of a tag. It's bright when its scenes are being shown.
-pub fn pill_colours(on: bool) -> (u32, u32) {
+/// The back and front of a tag. It stands out when its scenes are being shown.
+pub fn pill_colours(on: bool) -> (Shade, Shade) {
     // It depends on whether it is on:
     match on {
-        // on is bright with dark text,
+        // on looks like the main button,
         true => (BUTTON, BACKGROUND),
-        // and off is grey with light text.
+        // and off looks like something chosen.
         false => (SELECTED, TEXT_SOFT),
     }
 }
@@ -173,9 +221,9 @@ pub fn pill(id: impl Into<ElementId>, on: bool) -> impl Clickable {
         // Round its ends completely.
         .rounded_full()
         // Fill it with the first one.
-        .bg(rgb(back))
+        .bg(color(back))
         // Write with the second one.
-        .text_color(rgb(front))
+        .text_color(color(front))
         // Make the text 14 points in size.
         .text_size(px(14.))
         // Show the hand pointer over it.
@@ -192,12 +240,12 @@ pub fn popup() -> Div {
         .p(px(4.))
         // Round its corners by 8 points.
         .rounded(px(8.))
-        // Fill it with the pointed-at grey.
-        .bg(rgb(HOVER))
+        // Fill it with the menu colour.
+        .bg(color(POPUP))
         // Draw a thin line around it.
         .border_1()
-        // Make that line the line grey.
-        .border_color(rgb(LINE))
+        // Make that line the line colour.
+        .border_color(color(LINE))
         // Give it a soft shadow.
         .shadow_lg()
 }
@@ -226,8 +274,8 @@ pub fn tag_row(id: impl Into<ElementId>, label: String, scenes: Option<usize>) -
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the chosen grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(SELECTED)))
+        // Fill it with the chosen colour while the mouse is over it.
+        .hover(|style| style.bg(color(SELECTED)))
         // Write the tag, cut short if it is long.
         .child(div().flex_1().min_w_0().truncate().child(label))
         // If there is a number of scenes:
@@ -236,8 +284,8 @@ pub fn tag_row(id: impl Into<ElementId>, label: String, scenes: Option<usize>) -
             div()
                 // Make the text 14 points in size.
                 .text_size(px(14.))
-                // Make the text or picture quiet grey.
-                .text_color(rgb(TEXT_MUTED))
+                // Make the text or picture the quiet colour.
+                .text_color(color(TEXT_MUTED))
                 // Write it on the right.
                 .child(count.to_string())
         }))
@@ -259,8 +307,8 @@ pub fn dialog(window: impl IntoElement) -> impl IntoElement {
         .items_center()
         // Keep them in the centre.
         .justify_center()
-        // Darken the page behind it.
-        .bg(rgba(0x1c1d1e99))
+        // Darken the page behind it, but less on paper.
+        .bg(rgba(if is_light() { 0x35302040 } else { 0x1c1d1e99 }))
         // Stop clicks reaching what is behind it.
         .occlude()
         // Put the window in it.
@@ -282,11 +330,11 @@ pub fn dialog_box(heading: &'static str) -> Div {
         // Round its corners by 12 points.
         .rounded(px(12.))
         // Fill it with the panel colour.
-        .bg(rgb(CARD))
+        .bg(color(CARD))
         // Draw a thin line around it.
         .border_1()
-        // Make that line the line grey.
-        .border_color(rgb(LINE))
+        // Make that line the line colour.
+        .border_color(color(LINE))
         // Put this inside it:
         .child(
             // Start a box.
@@ -332,8 +380,8 @@ pub fn cancel_button() -> impl Clickable {
         .rounded(px(8.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
         // Write “Cancel” in it.
         .child("Cancel")
 }

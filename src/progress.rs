@@ -264,8 +264,8 @@ impl Progress {
                 line()
                     // with its name on the left,
                     .child(label)
-                    // and its number in white on the right.
-                    .child(div().text_color(rgb(TEXT)).child(value))
+                    // and its number in the main colour on the right.
+                    .child(div().text_color(color(TEXT)).child(value))
             }),
         )
     }
@@ -292,8 +292,8 @@ impl Progress {
                         .child(
                             // Start a box.
                             div()
-                                // Make the text or picture white.
-                                .text_color(rgb(TEXT))
+                                // Make the text or picture the main text colour.
+                                .text_color(color(TEXT))
                                 // then the words so far and a slash,
                                 .child(format!("{} /", with_commas(words))),
                         )
@@ -350,8 +350,8 @@ impl Progress {
                     .text_right()
                     // Make the text 14 points in size.
                     .text_size(px(14.))
-                    // Make the text or picture quiet grey.
-                    .text_color(rgb(TEXT_MUTED))
+                    // Make the text or picture the quiet colour.
+                    .text_color(color(TEXT_MUTED))
                     // Write how many days are left.
                     .child(goals::days_left_label(deadline, numbers.today))
             }))
@@ -405,8 +405,8 @@ impl Render for Progress {
             .pb(px(8.))
             // Draw a thin line above it.
             .border_t_1()
-            // Make that line the line grey.
-            .border_color(rgb(LINE))
+            // Make that line the line colour.
+            .border_color(color(LINE))
             // Put this inside it:
             .child(
                 // The heading for the stats:
@@ -493,8 +493,8 @@ fn heading(
         .rounded(px(6.))
         // Show the hand pointer over it.
         .cursor_pointer()
-        // Fill it with the pointed-at grey while the mouse is over it.
-        .hover(|style| style.bg(rgb(HOVER)))
+        // Fill it with the pointed-at colour while the mouse is over it.
+        .hover(|style| style.bg(color(HOVER)))
         // Put the picture first,
         .child(icon(picture))
         // then the words.
@@ -507,14 +507,14 @@ fn heading(
                 div()
                     // Make the text 14 points in size.
                     .text_size(px(14.))
-                    // Make the text or picture quiet grey.
-                    .text_color(rgb(TEXT_MUTED))
+                    // Make the text or picture the quiet colour.
+                    .text_color(color(TEXT_MUTED))
                     // Write the short answer.
                     .child(value),
             )
         })
         // Put the arrow last, in grey.
-        .child(icon(arrow).size(px(20.)).text_color(rgb(TEXT_MUTED)))
+        .child(icon(arrow).size(px(20.)).text_color(color(TEXT_MUTED)))
 }
 
 // Makes one line of a list.
@@ -531,8 +531,8 @@ fn line() -> Div {
         .justify_between()
         // Make the text 15 points in size.
         .text_size(px(15.))
-        // Make the text or picture soft white.
-        .text_color(rgb(TEXT_SOFT))
+        // Make the text or picture the softer text colour.
+        .text_color(color(TEXT_SOFT))
 }
 
 /// A number or date the writer can change.
@@ -588,8 +588,8 @@ fn bar(filled: f32) -> impl IntoElement {
         .h(px(6.))
         // Round its corners by 3 points.
         .rounded(px(3.))
-        // Fill it with the chosen grey.
-        .bg(rgb(SELECTED))
+        // Fill it with the chosen colour.
+        .bg(color(SELECTED))
         // Put this inside it:
         .child(
             // Start a box.
@@ -601,6 +601,6 @@ fn bar(filled: f32) -> impl IntoElement {
                 // Round its corners by 3 points.
                 .rounded(px(3.))
                 // Fill it with the goal bar colour.
-                .bg(rgb(BAR)),
+                .bg(color(BAR)),
         )
 }
