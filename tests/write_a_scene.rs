@@ -354,6 +354,7 @@ fn main() {
 
     manages_scenes();
     writes_in_typewriter_mode();
+    tags_scenes();
     println!("write_a_scene: ok");
 }
 
@@ -587,4 +588,115 @@ fn writes_in_typewriter_mode() {
             .unwrap()
             .ends_with("The last line.! More.")
     );
+}
+
+/// Adds and removes tags, and finds the scenes that have one.
+fn tags_scenes() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = dir.path().join("Zamysel");
+    let book = library.join("Book");
+    let notes =
+        |file: &str| fs::read_to_string(book.join("Scene notes").join(file)).unwrap_or_default();
+    let mut writer = Writer::opens_zamysel(&library);
+    writer.clicks("new-project");
+    writer.types("Book");
+    writer.presses("enter");
+    writer.types("One.");
+    assert!(!writer.sees("all-tags"), "no button until there are tags");
+
+    // Several in a row, then Escape goes back to the story.
+    writer.clicks("add-tag");
+    writer.types("needs work");
+    writer.presses("enter");
+    writer.types("Anna, clocks");
+    writer.presses("enter");
+    writer.presses("escape");
+    writer.types(" More.");
+    writer.waits(2);
+    assert_eq!(
+        notes("Chapter 1/Scene 1.md"),
+        "## Tags\n\nneeds work, Anna, clocks\n"
+    );
+    assert_eq!(
+        fs::read_to_string(book.join("Chapter 1/Scene 1.md")).unwrap(),
+        "One. More."
+    );
+
+    // In another scene, Enter picks the tag that's already used, however it's
+    // typed. The arrow keys reach the new one.
+    writer.presses("cmd-n");
+    writer.types("Two.");
+    writer.clicks("add-tag");
+    writer.types("ANN");
+    writer.takes_picture("13-adding-a-tag");
+    writer.presses("enter");
+    writer.types("clock");
+    writer.presses("down");
+    writer.presses("enter");
+    writer.types("cl");
+    writer.clicks(("suggestion", 0usize));
+    writer.types("half typed");
+    writer.clicks("add-note");
+    writer.waits(2);
+    assert_eq!(
+        notes("Chapter 1/Scene 2.md"),
+        "## Tags\n\nAnna, clock, clocks\n"
+    );
+
+    // Only the scenes with a tag. Chapters without any go.
+    writer.clicks("add-chapter");
+    writer.types("Three.");
+    writer.clicks("add-tag");
+    writer.types("needs");
+    writer.presses("enter");
+    writer.presses("enter");
+    writer.clicks(("tag", 0usize));
+    assert!(writer.sees(("scene", 0usize)) && writer.sees(("scene", 2usize)));
+    assert!(!writer.sees(("scene", 1usize)));
+    writer.takes_picture("14-one-tag");
+    writer.right_clicks("chapter Chapter 1");
+    assert!(!writer.sees("delete"), "it would delete a hidden scene");
+    writer.drags(("scene", 0usize), ("scene", 2usize), 0.8);
+    assert!(
+        book.join("Chapter 1/Scene 1.md").exists(),
+        "dragging is off"
+    );
+    writer.clicks("shown-tag");
+    writer.types(" Found.");
+    assert!(writer.sees(("scene", 1usize)));
+
+    // Any tag can be found from the list of them all.
+    writer.clicks("all-tags");
+    assert!(writer.sees(("all-tags", 0usize)));
+    writer.takes_picture("15-all-tags");
+    writer.presses("escape");
+    assert!(!writer.sees(("all-tags", 0usize)));
+    writer.clicks("all-tags");
+    writer.clicks(("all-tags", 0usize));
+    assert!(!writer.sees(("all-tags", 0usize)) && !writer.sees(("scene", 2usize)));
+    assert!(writer.sees(("scene", 0usize)) && writer.sees(("scene", 1usize)));
+
+    // A new scene has no tags, so all the scenes come back.
+    writer.presses("cmd-n");
+    assert!(!writer.sees("shown-tag") && writer.sees(("scene", 2usize)));
+
+    // Taking a tag off its last scene ends the search. The rest stay.
+    writer.clicks(("scene", 1usize));
+    writer.clicks(("tag", 1usize));
+    assert!(writer.sees("shown-tag"));
+    writer.clicks(("remove-tag", 1usize));
+    assert!(!writer.sees("shown-tag"));
+    writer.waits(2);
+    assert_eq!(notes("Chapter 1/Scene 2.md"), "## Tags\n\nAnna, clocks\n");
+
+    // They're there next time, and follow a scene to its new name.
+    writer.right_clicks(("scene", 1usize));
+    writer.clicks("rename");
+    writer.types("The Shop");
+    writer.presses("enter");
+    writer.presses("cmd-shift-h");
+    let mut writer = Writer::opens_zamysel(&library);
+    writer.clicks("carry-on");
+    assert!(writer.sees(("tag", 1usize)) && !writer.sees(("tag", 2usize)));
+    assert_eq!(notes("Chapter 1/The Shop.md"), "## Tags\n\nAnna, clocks\n");
 }

@@ -109,7 +109,9 @@ impl WritingPage {
     /// Escape closes the menu, or stops renaming. True if there was either.
     pub fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let managing = &mut self.managing;
-        let had = managing.menu.take().is_some() | managing.renaming.take().is_some();
+        let had = managing.menu.take().is_some()
+            | managing.renaming.take().is_some()
+            | std::mem::take(&mut self.listing_tags);
         if had {
             self.focus_editor(window, cx);
             cx.notify();
@@ -307,16 +309,9 @@ impl WritingPage {
         let (rename, delete) = (menu.item.clone(), menu.item.clone());
         Some(deferred(
             anchored().position(menu.at).snap_to_window().child(
-                div()
+                popup()
                     .id("menu")
-                    .occlude()
                     .w(px(180.))
-                    .p(px(4.))
-                    .rounded(px(8.))
-                    .bg(rgb(HOVER))
-                    .border_1()
-                    .border_color(rgb(LINE))
-                    .shadow_lg()
                     .on_mouse_down_out(cx.listener(|page, _, _, cx| page.close_menu(cx)))
                     .child(menu_row("rename", "Rename").on_click(cx.listener(
                         move |page, _, window, cx| page.start_renaming(rename.clone(), window, cx),

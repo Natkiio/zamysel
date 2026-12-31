@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     goals::Goals,
+    notes::SceneNotes,
     project::{Project, RECENT_LIMIT},
     text::{count_words, last_sentence},
 };
@@ -175,6 +176,8 @@ impl Settings {
 pub struct Scene {
     pub path: String,
     pub words: usize,
+    /// Kept in the scene's notes file.
+    pub tags: Vec<String>,
 }
 
 impl Scene {
@@ -340,7 +343,10 @@ impl OpenProject {
             .map(|path| {
                 let text = fs::read(self.folder.join(&path)).unwrap_or_default();
                 let words = count_words(&String::from_utf8_lossy(&text));
-                Scene { path, words }
+                let notes = fs::read(self.folder.join(NOTES_FOLDER).join(&path));
+                let notes = notes.unwrap_or_default();
+                let tags = SceneNotes::parse(&String::from_utf8_lossy(&notes)).tags;
+                Scene { path, words, tags }
             })
             .collect();
     }
@@ -363,7 +369,14 @@ impl OpenProject {
                         .iter()
                         .rposition(|scene| scene.chapter() == chapter)
                         .map_or(self.scenes.len(), |i| i + 1);
-                    self.scenes.insert(at, Scene { path, words: 0 });
+                    self.scenes.insert(
+                        at,
+                        Scene {
+                            path,
+                            words: 0,
+                            tags: Vec::new(),
+                        },
+                    );
                     self.write_settings()?;
                     return Ok(at);
                 }
@@ -398,8 +411,10 @@ impl OpenProject {
     /// Moves a scene's file, and its notes, to another path in the project.
     fn relocate(&mut self, index: usize, path: String) -> Result<()> {
         let scene = &self.scenes[index];
-        let words = scene.words;
-        let moved = Scene { path, words };
+        let moved = Scene {
+            path,
+            ..scene.clone()
+        };
         let (from, to) = (self.full_path(scene), self.full_path(&moved));
         if is_taken(&from, &to) {
             return Err(format!(
@@ -966,6 +981,38 @@ mod tests {
         // A chapter goes when its last scene leaves.
         assert_eq!(project.move_scene(0, "Two", 99), Ok(2));
         assert!(!folder.join("One").exists());
+    }
+
+    #[test]
+    fn tags_are_read_and_follow_their_scene() {
+        let (dir, folder, _) = small_book();
+        let notes = folder.join("Scene notes/One/A.md");
+        fs::write(&notes, "## Tags\n\ndraft, Anna\n\n## The idea\n\nidea\n").unwrap();
+        let mut project = OpenProject::open(&folder).unwrap();
+        let tagged = |project: &OpenProject| -> Vec<String> {
+            let tagged = project
+                .scenes
+                .iter()
+                .filter(|s| s.tags == ["draft", "Anna"]);
+            tagged.map(|scene| scene.path.clone()).collect()
+        };
+        assert_eq!(tagged(&project), ["One/A.md"]);
+        project.rename_scene(0, "New").unwrap();
+        project.move_scene(0, "Two", 3).unwrap();
+        project.rename_chapter("Two", "Three").unwrap();
+        assert_eq!(tagged(&project), ["Three/New.md"]);
+        assert_eq!(
+            tagged(&OpenProject::open(&folder).unwrap()),
+            ["Three/New.md"]
+        );
+        let at = project.position("Three/New.md").unwrap();
+        let mut deleted = project.delete_scene(at, trash_in(&dir)).unwrap();
+        assert!(tagged(&project).is_empty());
+        project.restore(&mut deleted).unwrap();
+        assert_eq!(
+            tagged(&OpenProject::open(&folder).unwrap()),
+            ["Three/New.md"]
+        );
     }
 
     #[test]

@@ -20,12 +20,13 @@ use crate::{
     goals::{self, Goals},
     manage::{Dragged, Item, Landing, Managing},
     notes::SceneNotes,
-    panel::{Changed, ScenePanel},
+    panel::{Changed, ScenePanel, TagClicked, TagsDone},
     progress::{Numbers, Progress, ProgressEvent},
     project::with_commas,
     stats::Stats,
     store::{self, OpenProject, Scene, SceneFile},
     style::*,
+    tags,
     typewriter::Typewriter,
 };
 
@@ -50,6 +51,10 @@ pub struct WritingPage {
     pub(crate) managing: Managing,
     pub(crate) notice: Option<String>,
     pub(crate) typewriter: Typewriter,
+    /// Only scenes with this tag are in the sidebar.
+    shown_tag: Option<String>,
+    /// The list of all tags is open.
+    pub(crate) listing_tags: bool,
     scene: OpenScene,
     stats: Stats,
     progress: Entity<Progress>,
@@ -74,7 +79,7 @@ struct OpenScene {
     notes_file: Arc<Mutex<SceneFile>>,
     /// Where the notes should be. If saving put them elsewhere, it made a copy.
     notes_path: PathBuf,
-    _events: [Subscription; 4],
+    _events: [Subscription; 6],
 }
 
 /// Where the open scene was before a change to the project.
@@ -142,7 +147,16 @@ impl OpenScene {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&panel, |page, _, _: &Changed, cx| page.changed(cx)),
+            cx.subscribe(&panel, |page, _, _: &Changed, cx| {
+                page.refresh_tags(cx);
+                page.changed(cx);
+            }),
+            cx.subscribe_in(&panel, window, |page, _, TagClicked(tag), window, cx| {
+                page.show_tag(tag, window, cx)
+            }),
+            cx.subscribe_in(&panel, window, |page, _, _: &TagsDone, window, cx| {
+                page.focus_editor(window, cx)
+            }),
             cx.subscribe_in(&name, window, |page, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     page.rename(window, cx);
@@ -202,7 +216,7 @@ impl WritingPage {
                     ProgressEvent::Done => page.focus_editor(window, cx),
                 },
             );
-            Self {
+            let mut page = Self {
                 scene: OpenScene::new(files, window, cx),
                 stats,
                 progress,
@@ -213,19 +227,52 @@ impl WritingPage {
                 managing: Managing::default(),
                 notice: None,
                 typewriter: Typewriter::default(),
+                shown_tag: None,
+                listing_tags: false,
                 revision: 0,
                 save_failed: false,
                 name_is_old: false,
                 unsaved: false,
                 saving: None,
-            }
+            };
+            page.refresh_tags(cx);
+            page
         }))
     }
 
-    pub(crate) fn show_progress(&self, cx: &mut Context<Self>) {
+    /// The scenes changed, so the numbers and tags may have too.
+    pub(crate) fn show_progress(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tags(cx);
         let numbers = numbers(&self.project, self.stats);
         self.progress
             .update(cx, |progress, cx| progress.show(numbers, cx));
+    }
+
+    /// Shares the open scene's tags with the scene list, and all the tags with
+    /// the panel.
+    fn refresh_tags(&mut self, cx: &mut Context<Self>) {
+        let panel = self.scene.panel.clone();
+        self.project.scenes[self.current].tags = panel.read(cx).tags().to_vec();
+        let all = self.all_tags();
+        // Show every scene again once none have the tag.
+        let shown = self.shown_tag.take();
+        self.shown_tag = shown.filter(|tag| all.iter().any(|(other, _)| tags::same(other, tag)));
+        let shown = self.shown_tag.clone();
+        panel.update(cx, |panel, cx| panel.show_tags(all, shown, cx));
+        cx.notify();
+    }
+
+    fn all_tags(&self) -> Vec<(String, usize)> {
+        tags::count(self.project.scenes.iter().map(|scene| &scene.tags[..]))
+    }
+
+    /// Shows only the scenes with a tag, or every scene if it's already on.
+    fn show_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.shown_tag.as_ref().is_some_and(|t| tags::same(t, tag));
+        self.shown_tag = (!on).then(|| tag.to_string());
+        self.listing_tags = false;
+        self.refresh_tags(cx);
+        self.focus_editor(window, cx);
     }
 
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -387,6 +434,7 @@ impl WritingPage {
                 self.progress.update(cx, |progress, cx| {
                     progress.show_scene(numbers, goal, window, cx)
                 });
+                self.refresh_tags(cx);
             }
             Err(problem) => self.notice = Some(problem),
         }
@@ -418,6 +466,8 @@ impl WritingPage {
             Ok(index) => {
                 let chapter = self.project.scenes[index].chapter().to_string();
                 self.folded.remove(&chapter);
+                // A new scene has no tags, so it would be hidden.
+                self.shown_tag = None;
                 self.show_scene(index, window, cx);
             }
             Err(problem) => {
@@ -539,7 +589,17 @@ impl WritingPage {
                 page.drop_scene(dragged, window, cx)
             }));
         for (chapter, scenes) in self.project.chapters() {
-            let folded = self.folded.contains(chapter);
+            let scenes = match &self.shown_tag {
+                Some(tag) => {
+                    let has = |&i: &usize| tags::has(&self.project.scenes[i].tags, tag);
+                    scenes.into_iter().filter(has).collect()
+                }
+                None => scenes,
+            };
+            if scenes.is_empty() {
+                continue;
+            }
+            let folded = self.folded.contains(chapter) && self.shown_tag.is_none();
             list = list.child(self.chapter_row(chapter, &scenes, folded, cx));
             if !folded {
                 for (i, &index) in scenes.iter().enumerate() {
@@ -573,6 +633,25 @@ impl WritingPage {
                             .font_weight(FontWeight::BOLD)
                             .child("Scenes"),
                     )
+                    .when(!self.all_tags().is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("all-tags")
+                                .test_support()
+                                .p(px(4.))
+                                .mr(px(-8.))
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .when(self.listing_tags, |button| button.bg(rgb(SELECTED)))
+                                .hover(|style| style.bg(rgb(HOVER)))
+                                .child(icon("icons/tag.svg").size(px(20.)))
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.listing_tags = true;
+                                    page.focus_editor(window, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id("add-scene")
@@ -588,6 +667,7 @@ impl WritingPage {
                             ),
                     ),
             )
+            .children(self.shown_tag_row(cx))
             .child(list)
             .child(
                 sidebar_row("add-chapter")
@@ -603,6 +683,90 @@ impl WritingPage {
                     .child("New chapter")
                     .on_click(cx.listener(|page, _, window, cx| page.add_chapter(window, cx))),
             )
+    }
+
+    /// Says which tag the list is showing. Clicking it shows every scene.
+    fn shown_tag_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tag = self.shown_tag.clone()?;
+        let has = |scene: &&Scene| tags::has(&scene.tags, &tag);
+        let count = self.project.scenes.iter().filter(has).count();
+        let scenes = if count == 1 { "scene" } else { "scenes" };
+        Some(
+            div()
+                .mx(px(16.))
+                .mt(px(10.))
+                .mb(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    pill("shown-tag", true)
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(div().truncate().child(tag.clone()))
+                        .child(
+                            icon("icons/x.svg")
+                                .size(px(13.))
+                                .text_color(rgb(BACKGROUND)),
+                        )
+                        .on_click(
+                            cx.listener(move |page, _, window, cx| page.show_tag(&tag, window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(14.))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(format!("{count} {scenes}")),
+                ),
+        )
+    }
+
+    /// Every tag in the project, to pick one from.
+    fn tag_list(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        if !self.listing_tags {
+            return None;
+        }
+        let rows = self.all_tags().into_iter().enumerate();
+        let rows = rows.map(|(i, (tag, count))| {
+            let on = self.shown_tag.as_ref().is_some_and(|t| tags::same(t, &tag));
+            tag_row(("all-tags", i), tag.clone(), Some(count))
+                .when(on, |row| row.bg(rgb(SELECTED)))
+                .on_click(cx.listener(move |page, _, window, cx| page.show_tag(&tag, window, cx)))
+        });
+        // A click anywhere else closes the list.
+        Some(
+            div()
+                .id("close-tags")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|page, _, window, cx| {
+                        page.listing_tags = false;
+                        window.prevent_default();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    popup()
+                        .id("tag-list")
+                        .absolute()
+                        .left(px(52.))
+                        .top(px(92.))
+                        .w(px(184.))
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .children(rows.collect::<Vec<_>>()),
+                ),
+        )
     }
 
     fn chapter_row(
@@ -642,8 +806,9 @@ impl WritingPage {
                     }
                 }),
             )
-            // Scenes outside any folder aren't a real chapter.
-            .when(!chapter.is_empty(), |row| {
+            // Scenes outside any folder aren't a real chapter. While only some
+            // scenes are shown, deleting a chapter could delete hidden ones.
+            .when(!chapter.is_empty() && self.shown_tag.is_none(), |row| {
                 let item = item.clone();
                 row.on_mouse_down(
                     MouseButton::Right,
@@ -657,14 +822,19 @@ impl WritingPage {
                 self.row_name(&item, label)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(with_commas(words as u32)),
-            )
+            .when(self.shown_tag.is_none(), |row| {
+                row.child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(with_commas(words as u32)),
+                )
+            })
             .on_click(cx.listener(move |page, _, window, cx| {
                 page.focus_editor(window, cx);
+                if page.shown_tag.is_some() {
+                    return;
+                }
                 if !page.folded.remove(&chapter) {
                     page.folded.insert(chapter.clone());
                 }
@@ -734,8 +904,9 @@ impl WritingPage {
             .when(self.has_menu(&item) && !open, |row| row.bg(rgb(HOVER)))
             .when(line_above, |row| row.child(landing_line().top(px(-3.))))
             .when(line_below, |row| row.child(landing_line().bottom(px(-3.))))
-            // While renaming, dragging selects the text instead.
-            .when(!is_renaming, |row| {
+            // While renaming, dragging selects the text instead. While only some
+            // scenes are shown, you couldn't see where it would really go.
+            .when(!is_renaming && self.shown_tag.is_none(), |row| {
                 row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
             .on_drag_move(
@@ -926,6 +1097,7 @@ impl Render for WritingPage {
                     .children(self.undo_message(cx)),
             )
             .children(self.menu(cx))
+            .children(self.tag_list(cx))
     }
 }
 

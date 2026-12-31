@@ -6,6 +6,7 @@ pub mod notes;
 pub mod project;
 pub mod stats;
 pub mod store;
+pub mod tags;
 pub mod text;
 pub mod trash;
 pub mod typewriter;

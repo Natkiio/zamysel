@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 gpui_kit::assets::icon_assets!(pub Icons, [
-    Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings, Target,
+    Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelRight, Plus, Settings, Tag, Target, X,
 ]);
 
 pub const BACKGROUND: u32 = 0x2e2f31;
@@ -84,4 +84,64 @@ pub fn notice(message: String) -> Div {
         .text_size(px(14.))
         .text_color(rgb(WARNING))
         .child(message)
+}
+
+/// The back and front of a tag. It's bright when its scenes are being shown.
+pub fn pill_colours(on: bool) -> (u32, u32) {
+    match on {
+        true => (BUTTON, BACKGROUND),
+        false => (SELECTED, TEXT_SOFT),
+    }
+}
+
+/// The rounded shape of a tag.
+pub fn pill(id: impl Into<ElementId>, on: bool) -> impl Clickable {
+    let (back, front) = pill_colours(on);
+    div()
+        .id(id)
+        .test_support()
+        .h(px(26.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(back))
+        .text_color(rgb(front))
+        .text_size(px(14.))
+        .cursor_pointer()
+}
+
+/// The box behind a menu or a list to pick from.
+pub fn popup() -> Div {
+    div()
+        .occlude()
+        .p(px(4.))
+        .rounded(px(8.))
+        .bg(rgb(HOVER))
+        .border_1()
+        .border_color(rgb(LINE))
+        .shadow_lg()
+}
+
+/// A tag in a list, with how many scenes have it.
+pub fn tag_row(id: impl Into<ElementId>, label: String, scenes: Option<usize>) -> impl Clickable {
+    div()
+        .id(id)
+        .test_support()
+        .h(px(34.))
+        .px(px(12.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgb(SELECTED)))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .children(scenes.map(|count| {
+            div()
+                .text_size(px(14.))
+                .text_color(rgb(TEXT_MUTED))
+                .child(count.to_string())
+        }))
 }
