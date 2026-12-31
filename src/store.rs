@@ -3,22 +3,36 @@
 //!
 //! The rule for everything here: never lose the writer's words.
 
+// Borrow these from Rust itself:
 use std::{
+    // a list that finds things by name,
     collections::HashMap,
+    // files and folders,
     fs,
+    // writing to files, and what can go wrong with it,
     io::{self, Write},
+    // places on the disk,
     path::{Path, PathBuf},
+    // and the clock.
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// Borrow the tools that turn settings into text and back.
 use serde::{Deserialize, Serialize};
 
+// Borrow these from our own files:
 use crate::{
+    // the goals,
     goals::Goals,
+    // the scene's notes,
+    notes::SceneNotes,
+    // what the home page shows, and how many projects it has room for,
     project::{Project, RECENT_LIMIT},
+    // and two ways of looking at a text.
     text::{count_words, last_sentence},
 };
 
+// The file that holds a project's settings.
 const SETTINGS_FILE: &str = "zamysel.toml";
 /// Holds one file of notes for each scene, in the same chapter folders.
 const NOTES_FOLDER: &str = "Scene notes";
@@ -28,597 +42,972 @@ pub type Result<T> = std::result::Result<T, String>;
 
 /// The folder that holds every project, normally `~/Zamysel`.
 #[derive(Clone)]
+// The folder with all the projects.
 pub struct Library {
+    // Where it is.
     root: PathBuf,
 }
 
+// What the library can do.
 impl Library {
+    // Makes a library in this folder.
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        // Remember the folder.
         Self { root: root.into() }
     }
 
     /// `~/Zamysel`, or the folder in `ZAMYSEL_LIBRARY` when trying things out.
     pub fn default_location() -> Self {
+        // See if the tests chose a folder:
         Self::new(match std::env::var_os("ZAMYSEL_LIBRARY") {
+            // if they did, use it,
             Some(folder) => PathBuf::from(folder),
+            // and if not, use Zamysel in the writer's home folder.
             None => std::env::home_dir().unwrap_or_default().join("Zamysel"),
         })
     }
 
     /// Makes a new project with one empty scene, and returns its folder.
     pub fn create(&self, name: &str) -> Result<PathBuf> {
+        // Drop spaces from both ends of the name.
         let name = name.trim();
+        // Work out the new folder, or stop if the name can't be used.
         let folder = self.root.join(file_name(name)?);
+        // Make sure that the Zamysel folder is there.
         fs::create_dir_all(&self.root).map_err(|e| problem("make the Zamysel folder", e))?;
         // `create_dir` refuses a folder that already exists, so a new project
         // can never land on top of an old one.
         fs::create_dir(&folder).map_err(|e| match e.kind() {
+            // the name is taken,
             io::ErrorKind::AlreadyExists => format!("You already have a project called “{name}”."),
+            // or something else went wrong.
             _ => problem("create the project", e),
         })?;
+        // Set up the project, with:
         let mut project = OpenProject {
+            // its settings:
             settings: Settings {
+                // its title,
                 title: name.into(),
+                // and that it was opened just now,
                 last_opened: now(),
+                // Leave everything else as it normally is.
                 ..Default::default()
             },
+            // its folder,
             folder,
+            // no scenes yet,
             scenes: Vec::new(),
+            // and no goals to save.
             unsaved_goals: false,
         };
+        // Add the first chapter, with an empty scene.
         project.add_scene("Chapter 1")?;
+        // Hand back where the project is.
         Ok(project.folder)
     }
 
     /// The projects opened most recently, newest first.
     pub fn recent(&self) -> Vec<Project> {
+        // Look in the folder. If that can't be done,
         let Ok(entries) = fs::read_dir(&self.root) else {
+            // there are no projects to show.
             return Vec::new();
         };
+        // Make a list of when each was opened, where it is, and its settings:
         let mut found: Vec<(u64, PathBuf, Settings)> = entries
+            // skip anything we can't read,
             .flatten()
+            // keep only folders that aren't hidden,
             .filter(|entry| entry.path().is_dir() && !is_hidden(&entry.path()))
+            // and for each one:
             .map(|entry| {
+                // Take its place on the disk.
                 let folder = entry.path();
                 // A damaged settings file must not hide the project.
                 let settings = Settings::read(&folder).unwrap_or_else(|_| Settings::named(&folder));
+                // See when it was opened last:
                 let opened = match settings.last_opened {
+                    // if we don't know, use when the folder last changed,
                     0 => modified(&folder),
+                    // and otherwise use what we wrote down.
                     time => time,
                 };
+                // Hand the three back together.
                 (opened, folder, settings)
             })
+            // Gather the results into a list.
             .collect();
+        // Put the newest first. If two are the same, go by name.
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        // Keep only as many as there is room for.
         found.truncate(RECENT_LIMIT);
+        // Now take what we found,
         found
+            // Take them one at a time.
             .into_iter()
+            // Number them, starting from 0.
             .enumerate()
+            // and turn each one into what the home page shows:
             .map(|(i, (opened, folder, settings))| {
+                // Start a project with:
                 let mut project = Project {
+                    // its title,
                     title: settings.title.clone(),
+                    // its goal,
                     goal: settings.goal,
+                    // and how many days ago it was opened.
                     days_since_opened: (now().saturating_sub(opened) / 86_400) as u32,
+                    // Leave everything else as it normally is.
                     ..Default::default()
                 };
                 // Only the main card shows the writing, so only read that one.
                 if i == 0 {
+                    // The first one is the big card, which shows more.
                     fill_card(&mut project, &folder, settings);
                 }
+                // Remember where it is.
                 project.folder = folder;
+                // Hand it back.
                 project
             })
+            // Gather the results into a list.
             .collect()
     }
 }
 
+// Adds what only the big card shows.
 fn fill_card(project: &mut Project, folder: &Path, settings: Settings) {
+    // Look through the project's files.
     let open = OpenProject::with_settings(folder.into(), settings);
+    // Add up the words of all the scenes.
     project.words = open.scenes.iter().map(|scene| scene.words as u32).sum();
+    // Find the scene that was open last:
     if let Some(scene) = open.scenes.get(open.last_scene()) {
+        // take its chapter,
         project.chapter = scene.chapter().into();
+        // and its name.
         project.scene = scene.name().into();
+        // Read its text, or use nothing if that fails.
         let text = fs::read_to_string(folder.join(&scene.path)).unwrap_or_default();
+        // Take its last sentence.
         project.last_line = last_sentence(&text).into();
     }
 }
 
+// Let settings be copied, printed, started empty, written and read.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+// If a setting is missing from the file, use the usual one.
 #[serde(default)]
+// What is kept in a project's settings file.
 struct Settings {
+    // The title.
     title: String,
+    // The goal for the whole project, in words.
     goal: Option<u32>,
     /// Kept as text, such as `2027-08-07`, so a mistake in a file edited by
     /// hand can't stop the project opening.
     deadline: Option<String>,
     /// Seconds since 1970.
     last_opened: u64,
+    // The scene that was open last.
     last_scene: Option<String>,
     /// Every scene, in reading order.
     order: Vec<String>,
     /// The writer closed the panel on the right.
     panel_closed: bool,
+    // Whether typewriter mode is on.
     typewriter: bool,
     /// Anything a newer Zamysel wrote is kept as it was.
     #[serde(flatten)]
+    // Anything we don't know, kept so that it isn't lost.
     other: toml::Table,
 }
 
+// What the settings can do.
 impl Settings {
+    // Makes settings for a folder that has none.
     fn named(folder: &Path) -> Self {
+        // Make a new one with:
         Self {
+            // Use the folder's name as the title.
             title: last_part(folder),
+            // Leave everything else as it normally is.
             ..Default::default()
         }
     }
 
+    // Reads the settings of a project.
     fn read(folder: &Path) -> Result<Self> {
+        // Try to read the file:
         let text = match fs::read_to_string(folder.join(SETTINGS_FILE)) {
+            // if it worked, use its text,
             Ok(text) => text,
+            // if there is no file, start with new settings,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::named(folder)),
+            // and if something else went wrong, say so.
             Err(e) => return Err(problem("read the project's settings", e)),
         };
+        // Turn the text into settings. If that fails:
         let mut settings: Self = toml::from_str(&text).map_err(|_| {
+            // say so,
             format!(
+                // and tell the writer that the scenes are safe.
                 "Zamysel can't understand {SETTINGS_FILE} in this project. Your scenes are safe."
             )
         })?;
+        // If there is no title,
         if settings.title.is_empty() {
+            // use the folder's name.
             settings.title = last_part(folder);
         }
+        // Hand back the settings.
         Ok(settings)
     }
 }
 
 /// One scene in the list. `path` is inside the project, always with `/`.
 #[derive(Clone, Debug, PartialEq)]
+// One scene in a project.
 pub struct Scene {
+    // Where it is inside the project, like “Chapter 1/Scene 1.md”.
     pub path: String,
+    // How many words it has.
     pub words: usize,
+    /// Kept in the scene's notes file.
+    pub tags: Vec<String>,
 }
 
+// What a scene can tell about itself.
 impl Scene {
+    // Tells which chapter it is in.
     pub fn chapter(&self) -> &str {
+        // Everything before the last slash, or nothing if there is none.
         self.path.rsplit_once('/').map_or("", |(folder, _)| folder)
     }
 
+    // Tells what it is called.
     pub fn name(&self) -> &str {
+        // Take everything after the last slash,
         let file = self.path.rsplit('/').next().unwrap_or_default();
+        // without the “.md”.
         file.strip_suffix(".md").unwrap_or(file)
     }
 }
 
+// A project that is being worked on.
 pub struct OpenProject {
+    // Where it is.
     folder: PathBuf,
+    // Its settings.
     settings: Settings,
+    // Its scenes, in order.
     pub scenes: Vec<Scene>,
     /// The goals have changed since the settings were saved.
     unsaved_goals: bool,
 }
 
+// What an open project can do.
 impl OpenProject {
     /// Opens a project folder. It always has at least one scene afterwards.
     pub fn open(folder: &Path) -> Result<Self> {
+        // If the folder is gone:
         if !folder.is_dir() {
+            // say so.
             return Err("That project's folder isn't there any more.".into());
         }
+        // Read its settings and find its scenes.
         let mut project = Self::with_settings(folder.into(), Settings::read(folder)?);
+        // Note that it was opened now.
         project.settings.last_opened = now();
+        // If there are no scenes:
         if project.scenes.is_empty() {
+            // make the first one.
             project.add_scene("Chapter 1")?;
         }
+        // Write down which scene is open.
         project.remember_scene(project.last_scene())?;
+        // Hand back the project.
         Ok(project)
     }
 
+    // Finds the scenes of a project whose settings we have.
     fn with_settings(folder: PathBuf, settings: Settings) -> Self {
+        // Start with:
         let mut project = Self {
+            // the folder,
             folder,
+            // the settings,
             settings,
+            // no scenes yet,
             scenes: Vec::new(),
+            // and no goals to save.
             unsaved_goals: false,
         };
+        // Look for the scenes.
         project.rescan();
+        // Hand back the project.
         project
     }
 
+    // Tells the project's title.
     pub fn title(&self) -> &str {
+        // It is in the settings.
         &self.settings.title
     }
 
+    // Tells where a scene is on the disk.
     pub fn full_path(&self, scene: &Scene) -> PathBuf {
+        // Put the project's folder in front of it.
         self.folder.join(&scene.path)
     }
 
     /// Where a scene's idea and notes are kept. The file may not exist yet.
     pub fn notes_path(&self, scene: &Scene) -> PathBuf {
+        // The same place, but inside the folder for notes.
         self.folder.join(NOTES_FOLDER).join(&scene.path)
     }
 
+    // Tells whether the panel on the right is open.
     pub fn panel_open(&self) -> bool {
+        // It is, unless it was closed.
         !self.settings.panel_closed
     }
 
+    // Opens or closes the panel, and remembers it.
     pub fn set_panel_open(&mut self, open: bool) -> Result<()> {
+        // Keep the choice.
         self.settings.panel_closed = !open;
+        // Save the settings, and say whether that worked.
         self.write_settings()
     }
 
+    // Tells whether typewriter mode is on.
     pub fn typewriter(&self) -> bool {
+        // It is in the settings.
         self.settings.typewriter
     }
 
+    // Turns typewriter mode on or off, and remembers it.
     pub fn set_typewriter(&mut self, on: bool) -> Result<()> {
+        // Keep the choice.
         self.settings.typewriter = on;
+        // Save the settings, and say whether that worked.
         self.write_settings()
     }
 
     /// Words in the whole project.
     pub fn words(&self) -> u32 {
+        // Add up the words of every scene.
         self.scenes.iter().map(|scene| scene.words as u32).sum()
     }
 
     /// The project's goals. A scene's own goal is kept with its notes.
     pub fn goals(&self) -> Goals {
+        // Hand back the goals:
         Goals {
+            // a scene's goal is kept with the scene,
             scene: None,
+            // the project's goal, unless it is 0,
             project: self.settings.goal.filter(|&goal| goal > 0),
+            // and the deadline, if it is a real date.
             deadline: self.settings.deadline.as_ref().and_then(|d| d.parse().ok()),
         }
     }
 
     /// Saved by the next `save_goals`.
     pub fn set_goals(&mut self, goals: Goals) {
+        // Look at the goals we had.
         let old = self.goals();
+        // If the project's goal or the deadline is different:
         if (old.project, old.deadline) != (goals.project, goals.deadline) {
+            // Keep the new goal.
             self.settings.goal = goals.project;
+            // Keep the new deadline, written as text.
             self.settings.deadline = goals.deadline.map(|date| date.to_string());
+            // Remember that they need saving.
             self.unsaved_goals = true;
         }
     }
 
+    // Saves the goals if they have changed.
     pub fn save_goals(&mut self) -> Result<()> {
+        // It depends on whether they have:
         match self.unsaved_goals {
+            // if so, save the settings,
             true => self.write_settings(),
+            // and if not, there is nothing to do.
             false => Ok(()),
         }
     }
 
     /// The scene the writer was last in, or the first one.
     pub fn last_scene(&self) -> usize {
+        // Take the scene we wrote down.
         let last = self.settings.last_scene.as_deref();
+        // Find it in the list, or use the first one.
         self.position(last.unwrap_or_default()).unwrap_or(0)
     }
 
     /// The scene last remembered, wherever it is now. `None` if it's gone.
     pub fn remembered(&self) -> Option<usize> {
+        // Find the scene we wrote down, and answer nothing if it is gone.
         self.position(self.settings.last_scene.as_deref()?)
     }
 
+    // Writes down which scene is open.
     pub fn remember_scene(&mut self, index: usize) -> Result<()> {
+        // Keep its path.
         self.settings.last_scene = self.scenes.get(index).map(|scene| scene.path.clone());
+        // Save the settings, and say whether that worked.
         self.write_settings()
     }
 
+    // Finds a scene by its path.
     pub fn position(&self, path: &str) -> Option<usize> {
+        // Look through them until one has this path.
         self.scenes.iter().position(|scene| scene.path == path)
     }
 
     /// Chapters in reading order, each with the positions of its scenes.
     pub fn chapters(&self) -> Vec<(&str, Vec<usize>)> {
+        // Start with no chapters.
         let mut chapters: Vec<(&str, Vec<usize>)> = Vec::new();
+        // Go through the scenes, numbered:
         for (i, scene) in self.scenes.iter().enumerate() {
+            // Look among the chapters we have
             match chapters
+                // one by one,
                 .iter_mut()
+                // for the chapter this scene is in.
                 .find(|(name, _)| *name == scene.chapter())
             {
+                // If we have it, add the scene to it.
                 Some((_, scenes)) => scenes.push(i),
+                // If not, start a new chapter with it.
                 None => chapters.push((scene.chapter(), vec![i])),
             }
         }
+        // Hand back the chapters.
         chapters
     }
 
     /// Reads the list of scenes again. Files that aren't in the saved order go
     /// last, so nothing is ever hidden.
     pub fn rescan(&mut self) {
+        // Start with no files.
         let mut paths = Vec::new();
+        // Find every scene in the project's folder.
         find_scenes(&self.folder, "", &mut paths);
+        // Make a list of each scene's place in the order:
         let place: HashMap<&str, usize> = self
+            // take the settings,
             .settings
+            // and the order kept in them,
             .order
+            // Go through them one at a time.
             .iter()
+            // Number them, starting from 0.
             .enumerate()
+            // and note each path with its number.
             .map(|(i, path)| (path.as_str(), i))
+            // Gather the results into a list.
             .collect();
+        // Sort what we found:
         paths.sort_by_key(|path| {
+            // Look up its place. New ones go last.
             let i = place.get(path.as_str()).copied().unwrap_or(usize::MAX);
+            // If two have the same place, go by name.
             (i, path.clone())
         });
+        // Turn every path into a scene:
         self.scenes = paths
+            // Take them one at a time.
             .into_iter()
+            // for each one:
             .map(|path| {
+                // Read the scene's file.
                 let text = fs::read(self.folder.join(&path)).unwrap_or_default();
+                // Count its words.
                 let words = count_words(&String::from_utf8_lossy(&text));
-                Scene { path, words }
+                // Read the notes that belong to it.
+                let notes = fs::read(self.folder.join(NOTES_FOLDER).join(&path));
+                // If there are none, use nothing.
+                let notes = notes.unwrap_or_default();
+                // Take the tags out of them.
+                let tags = SceneNotes::parse(&String::from_utf8_lossy(&notes)).tags;
+                // Put it all together.
+                Scene { path, words, tags }
             })
+            // Gather the results into a list.
             .collect();
     }
 
     /// Adds an empty scene to the end of a chapter and returns its position.
     pub fn add_scene(&mut self, chapter: &str) -> Result<usize> {
+        // Work out the chapter's folder.
         let folder = self.folder.join(chapter);
+        // Make sure that it is there.
         fs::create_dir_all(&folder).map_err(|e| problem("make the chapter", e))?;
+        // Try the numbers 1, 2, 3 and so on:
         for n in 1.. {
+            // Make a name with the number.
             let name = format!("Scene {n}.md");
             // `create_new` refuses to open a file that already exists.
             match fs::File::create_new(folder.join(&name)) {
+                // If the file could be made:
                 Ok(_) => {
+                    // Write its path:
                     let path = match chapter {
+                        // with no chapter, only the name,
                         "" => name,
+                        // and otherwise the chapter first.
                         chapter => format!("{chapter}/{name}"),
                     };
+                    // Find where it goes in the list:
                     let at = self
+                        // look at the scenes,
                         .scenes
+                        // Go through them one at a time.
                         .iter()
+                        // find the last one in this chapter,
                         .rposition(|scene| scene.chapter() == chapter)
+                        // and take the place after it, or the very end.
                         .map_or(self.scenes.len(), |i| i + 1);
-                    self.scenes.insert(at, Scene { path, words: 0 });
+                    // Put it in the list,
+                    self.scenes.insert(
+                        // at that place,
+                        at,
+                        // as a scene with:
+                        Scene {
+                            // its path,
+                            path,
+                            // no words,
+                            words: 0,
+                            // and no tags.
+                            tags: Vec::new(),
+                        },
+                    );
+                    // Save the settings, or stop if that fails.
                     self.write_settings()?;
+                    // Hand back its place, and stop here.
                     return Ok(at);
                 }
+                // If that name is taken, try the next number.
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // If something else went wrong, say so.
                 Err(e) => return Err(problem("make the scene", e)),
             }
         }
+        // The numbers never run out, so we can't get here.
         unreachable!("the loop only ends by returning")
     }
 
     /// Adds the next free `Chapter N` with one empty scene in it.
     pub fn add_chapter(&mut self) -> Result<usize> {
+        // Start with 1.
         let mut n = 1;
+        // While there is a chapter with this number:
         while self.folder.join(format!("Chapter {n}")).exists() {
+            // try the next one.
             n += 1;
         }
+        // Make the chapter, with an empty scene in it.
         self.add_scene(&format!("Chapter {n}"))
     }
 
     /// Renames a scene's file. Refuses a name that is already taken.
     pub fn rename_scene(&mut self, index: usize, name: &str) -> Result<()> {
+        // Find the scene.
         let scene = &self.scenes[index];
+        // Check the new name.
         let name = file_name(name)?;
+        // If it is the same as before:
         if name == scene.name() {
+            // Stop here: there is nothing to do.
             return Ok(());
         }
+        // Work out the new path.
         let path = in_chapter(scene.chapter(), &format!("{name}.md"));
+        // Move the scene's files there.
         self.relocate(index, path)?;
+        // Save the settings, and say whether that worked.
         self.write_settings()
     }
 
     /// Moves a scene's file, and its notes, to another path in the project.
     fn relocate(&mut self, index: usize, path: String) -> Result<()> {
+        // Find the scene.
         let scene = &self.scenes[index];
-        let words = scene.words;
-        let moved = Scene { path, words };
+        // Describe it as it will be, with:
+        let moved = Scene {
+            // the new path,
+            path,
+            // and everything else as it was.
+            ..scene.clone()
+        };
+        // Work out where it is and where it goes.
         let (from, to) = (self.full_path(scene), self.full_path(&moved));
+        // If something is already there:
         if is_taken(&from, &to) {
+            // say so,
             return Err(format!(
+                // in these words,
                 "That chapter already has a scene called “{}”.",
+                // with the scene's name.
                 moved.name()
             ));
         }
+        // Make the folder it goes in.
         make_folder_for(&to)?;
 
+        // Work out the same for its notes.
         let (notes_from, notes_to) = (self.notes_path(scene), self.notes_path(&moved));
+        // See if it has any.
         let has_notes = notes_from.exists();
+        // Move the notes first.
         move_notes(&notes_from, &notes_to)?;
+        // Move the scene. If that fails:
         if let Err(e) = fs::rename(&from, &to) {
+            // If we moved its notes:
             if has_notes {
                 // Put the notes back beside the scene they belong to.
                 let _ = fs::rename(&notes_to, &notes_from);
             }
+            // Say what went wrong.
             return Err(problem("move the scene", e));
         }
+        // If this scene is written down as the open one:
         if self.settings.last_scene.as_deref() == Some(&self.scenes[index].path) {
+            // write down its new path.
             self.settings.last_scene = Some(moved.path.clone());
         }
+        // Put the new description in the list.
         self.scenes[index] = moved;
+        // Say that it worked.
         Ok(())
     }
 
     /// Moves a scene into `chapter`, in front of the scene now at `before`, or
     /// last if `before` is past the end. Returns the scene's new position.
     pub fn move_scene(&mut self, index: usize, chapter: &str, before: usize) -> Result<usize> {
+        // Take a note of the chapter it is in now.
         let old_chapter = self.scenes[index].chapter().to_string();
+        // If it goes to another chapter:
         if old_chapter != chapter {
+            // Work out its file's name.
             let file = format!("{}.md", self.scenes[index].name());
+            // Move its files.
             self.relocate(index, in_chapter(chapter, &file))?;
         }
+        // Take it out of the list.
         let scene = self.scenes.remove(index);
+        // If it was above its new place, that place has moved up by one.
         let to = if before > index { before - 1 } else { before };
+        // Never go past the end of the list.
         let to = to.min(self.scenes.len());
+        // Put it back in at its new place.
         self.scenes.insert(to, scene);
+        // Clear away the old chapter if it is empty now.
         self.remove_if_empty(&old_chapter);
+        // Save the settings, or stop if that fails.
         self.write_settings()?;
+        // Hand back the new place.
         Ok(to)
     }
 
     /// Renames a chapter's folder, and returns the chapter's new path.
     pub fn rename_chapter(&mut self, chapter: &str, name: &str) -> Result<String> {
+        // Check the new name.
         let name = file_name(name)?;
+        // Work out the new path:
         let new = match chapter.rsplit_once('/') {
+            // a chapter inside another folder stays there,
             Some((parent, _)) => format!("{parent}/{name}"),
+            // and otherwise the name is all there is.
             None => name.to_string(),
         };
+        // If it is the same as before:
         if new == chapter {
+            // There is nothing to do.
             return Ok(new);
         }
+        // If it is the name of the folder for notes:
         if new.eq_ignore_ascii_case(NOTES_FOLDER) {
+            // say no,
             return Err(format!(
+                // and explain why.
                 "Zamysel keeps your notes in “{NOTES_FOLDER}”. Try another name."
             ));
         }
+        // Work out where the folder is and where it goes.
         let (from, to) = (self.folder.join(chapter), self.folder.join(&new));
+        // If something is already there:
         if is_taken(&from, &to) {
+            // say so.
             return Err(format!("You already have a chapter called “{name}”."));
         }
+        // Find the folder for notes.
         let notes = self.folder.join(NOTES_FOLDER);
+        // Work out the same for this chapter's notes.
         let (notes_from, notes_to) = (notes.join(chapter), notes.join(&new));
+        // See if it has any.
         let has_notes = notes_from.exists();
+        // Move the notes first.
         move_notes(&notes_from, &notes_to)?;
+        // Move the chapter. If that fails:
         if let Err(e) = fs::rename(&from, &to) {
+            // If we moved its notes:
             if has_notes {
+                // put them back.
                 let _ = fs::rename(&notes_to, &notes_from);
             }
+            // Say what went wrong.
             return Err(problem("rename the chapter", e));
         }
         // Chapters inside this one move with it.
         let inside = format!("{chapter}/");
+        // Take the path of every scene in the list,
         let paths = self.scenes.iter_mut().map(|scene| &mut scene.path);
+        // and of the open scene we wrote down:
         for path in paths.chain(&mut self.settings.last_scene) {
+            // If it is in this chapter:
             if let Some(rest) = path.strip_prefix(&inside) {
+                // write the new name in front of it.
                 *path = format!("{new}/{rest}");
             }
         }
+        // Save the settings, or stop if that fails.
         self.write_settings()?;
+        // Hand back the new path.
         Ok(new)
     }
 
     /// Puts a scene and its notes in the Trash, using `trash`.
     pub fn delete_scene(
+        // This object, which we may change.
         &mut self,
+        // Which one, counting from 0.
         index: usize,
+        // How to put something in the Trash.
         trash: impl Fn(&Path) -> Result<()>,
+        // It gives back what is needed for Undo.
     ) -> Result<Deleted> {
+        // Take the scene's name.
         let name = self.scenes[index].name().to_string();
+        // Delete just this one.
         self.delete(name, &[index], trash)
     }
 
     /// Puts a chapter's scenes and their notes in the Trash, using `trash`.
     pub fn delete_chapter(
+        // This object, which we may change.
         &mut self,
+        // The chapter to delete.
         chapter: &str,
+        // How to put something in the Trash.
         trash: impl Fn(&Path) -> Result<()>,
+        // It gives back what is needed for Undo.
     ) -> Result<Deleted> {
+        // Go through the scenes,
         let scenes: Vec<usize> = (0..self.scenes.len())
+            // and keep the ones in this chapter.
             .filter(|&i| self.scenes[i].chapter() == chapter)
+            // Gather the results into a list.
             .collect();
+        // Take the chapter's name.
         let name = last_part(Path::new(chapter));
+        // Delete them all together.
         self.delete(name, &scenes, trash)
     }
 
     /// A copy goes in the Trash first. The files are only removed once it's
     /// there, so at every moment the words are in at least one place.
     fn delete(
+        // This object, which we may change.
         &mut self,
+        // What to call it in the Trash.
         name: String,
+        // Which scenes to delete.
         indexes: &[usize],
+        // How to put something in the Trash.
         trash: impl Fn(&Path) -> Result<()>,
+        // It gives back what is needed for Undo.
     ) -> Result<Deleted> {
+        // If this would delete every scene:
         if indexes.len() == self.scenes.len() {
+            // say no, as there has to be something to write in.
             return Err("A project needs at least one scene, so this one has to stay.".into());
         }
+        // A way to say what went wrong.
         let failed = |e: &dyn std::fmt::Display| problem(&format!("move “{name}” to the Trash"), e);
+        // What we will need for Undo.
         let mut scenes = Vec::new();
+        // For each scene:
         for &index in indexes {
+            // Find it.
             let scene = &self.scenes[index];
+            // Read its text.
             let text = fs::read(self.full_path(scene)).map_err(|e| failed(&e))?;
+            // Read its notes:
             let notes = match fs::read(self.notes_path(scene)) {
+                // if there are some, keep them,
                 Ok(notes) => Some(notes),
+                // if there aren't, that is fine,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                // and if something else went wrong, stop.
                 Err(e) => return Err(failed(&e)),
             };
+            // Keep for Undo:
             scenes.push(DeletedScene {
+                // its place in the list,
                 index,
+                // its description,
                 scene: scene.clone(),
+                // its text,
                 text,
+                // and its notes.
                 notes,
             });
         }
 
         // One folder in the Trash, laid out like the project.
         let temporary = std::env::temp_dir().join(format!(
+            // Its name has two numbers in it,
             "zamysel-{}-{}",
+            // this app's own number,
             std::process::id(),
+            // and the time:
             SystemTime::now()
+                // since 1970,
                 .duration_since(UNIX_EPOCH)
+                // or 0 if the clock is wrong,
                 .unwrap_or_default()
+                // in very small steps, so that no two are the same.
                 .as_nanos()
         ));
+        // Inside it, make a folder with the name for the Trash.
         let bundle = temporary.join(&name);
+        // Try all of this:
         let copied = (|| {
+            // For each scene:
             for deleted in &scenes {
+                // Write a copy of its text.
                 write_new(&bundle.join(&deleted.scene.path), &deleted.text)?;
+                // If it has notes:
                 if let Some(notes) = &deleted.notes {
+                    // Work out where they go.
                     let path = bundle.join(NOTES_FOLDER).join(&deleted.scene.path);
+                    // Write a copy of them too.
                     write_new(&path, notes)?;
                 }
             }
+            // Put the whole folder in the Trash.
             trash(&bundle)
         })();
+        // Clear away the temporary folder.
         let _ = fs::remove_dir_all(&temporary);
+        // If any of that went wrong, stop here. Nothing is lost.
         copied.map_err(|e| failed(&e))?;
 
+        // So far all is well.
         let mut removed = Ok(());
+        // For each scene:
         for deleted in &scenes {
+            // Take its description.
             let scene = &deleted.scene;
+            // Now that the Trash has a copy,
             let result =
+                // remove the scene, but only if it is still the same.
                 remove_unchanged(&self.full_path(scene), &deleted.text).and_then(
+                    // Then look at its notes:
                     |()| match &deleted.notes {
+                        // if it has some, remove them in the same way,
                         Some(notes) => remove_unchanged(&self.notes_path(scene), notes),
+                        // and if not, that is fine.
                         None => Ok(()),
                     },
                 );
+            // Remember the first thing that went wrong.
             removed = removed.and(result);
+            // Clear away the chapter if it is empty now.
             self.remove_if_empty(scene.chapter());
         }
+        // In the list of scenes,
         self.scenes
+            // keep only the ones that are still there.
             .retain(|scene| self.folder.join(&scene.path).exists());
+        // If something went wrong, say so.
         removed.map_err(|e| failed(&e))?;
+        // Save the settings, or stop if that fails.
         self.write_settings()?;
+        // Hand back what is needed for Undo.
         Ok(Deleted { name, scenes })
     }
 
     /// Puts deleted scenes back where they were. The copy in the Trash stays.
     /// If it fails part way, `deleted` still holds what isn't back yet.
     pub fn restore(&mut self, deleted: &mut Deleted) -> Result<()> {
+        // While there are scenes to bring back:
         while let Some(next) = deleted.scenes.first() {
+            // Take the next one.
             let mut scene = next.scene.clone();
+            // See if its name has been taken:
             if self.full_path(&scene).exists() {
                 // Something new has that name. Keep both.
                 let copy = last_part(&free_copy_path(&self.full_path(&scene)));
+                // Use the name of a copy.
                 scene.path = in_chapter(scene.chapter(), &copy);
             }
+            // If it had notes:
             if let Some(notes) = &next.notes {
+                // Work out where they go.
                 let mut path = self.notes_path(&scene);
+                // If something is there already:
                 if path.exists() {
+                    // use the name of a copy.
                     path = free_copy_path(&path);
                 }
+                // Write the notes.
                 write_new(&path, notes)?;
             }
+            // Write the text.
             write_new(&self.full_path(&scene), &next.text)?;
+            // Find its old place, but never past the end.
             let at = next.index.min(self.scenes.len());
+            // Put it back in the list.
             self.scenes.insert(at, scene);
+            // This one is done.
             deleted.scenes.remove(0);
         }
+        // Save the settings, and say whether that worked.
         self.write_settings()
     }
 
     /// Clears away a chapter's folders once nothing is left in them.
     fn remove_if_empty(&self, chapter: &str) {
+        // Only for real chapters:
         if !chapter.is_empty() {
             // `remove_dir` refuses a folder that still has something in it.
             let _ = fs::remove_dir(self.folder.join(chapter));
+            // Do the same for its folder of notes.
             let _ = fs::remove_dir(self.folder.join(NOTES_FOLDER).join(chapter));
         }
     }
 
+    // Saves the settings.
     pub fn write_settings(&mut self) -> Result<()> {
+        // Write down the order the scenes are in.
         self.settings.order = self.scenes.iter().map(|scene| scene.path.clone()).collect();
+        // Turn the settings into text.
         let text = toml::to_string(&self.settings).map_err(|e| problem("save the order", e))?;
+        // Write the file safely,
         write_safely(&self.folder.join(SETTINGS_FILE), &text)
+            // or say what went wrong.
             .map_err(|e| problem("save the project's settings", e))?;
+        // The goals are saved now too.
         self.unsaved_goals = false;
+        // Say that it worked.
         Ok(())
     }
 }
@@ -627,32 +1016,48 @@ impl OpenProject {
 pub struct Deleted {
     /// The scene or chapter that was deleted.
     pub name: String,
+    // The scenes, with all that was in them.
     scenes: Vec<DeletedScene>,
 }
 
+// One deleted scene.
 struct DeletedScene {
+    // Which one, counting from 0.
     index: usize,
+    // Its description.
     scene: Scene,
+    // Its text.
     text: Vec<u8>,
+    // Its notes, if it had any.
     notes: Option<Vec<u8>>,
 }
 
 /// The scene being written, and what we last saw in its file.
 pub struct SceneFile {
+    // Where the file is.
     path: PathBuf,
+    // What the file had in it when we last looked.
     on_disk: String,
+    // The number of the newest save.
     revision: u64,
 }
 
+// What a file can do.
 impl SceneFile {
     /// Opens a scene and returns its text.
     pub fn open(path: PathBuf) -> Result<(Self, String)> {
+        // Read the text, or say what went wrong.
         let text = fs::read_to_string(&path).map_err(|e| problem("open the scene", e))?;
+        // Remember:
         let file = Self {
+            // where it is,
             path,
+            // what is in it,
             on_disk: text.clone(),
+            // and that nothing has been saved yet.
             revision: 0,
         };
+        // Hand back the file and its text.
         Ok((file, text))
     }
 
@@ -660,25 +1065,37 @@ impl SceneFile {
     /// something to save. A file that can't be read is left alone, and ours goes
     /// beside it.
     pub fn open_or_new(path: PathBuf) -> (Self, String) {
+        // Try to read the file:
         let (path, text) = match fs::read_to_string(&path) {
+            // if it worked, use its text,
             Ok(text) => (path, text),
+            // if there isn't one, start with nothing,
             Err(e) if e.kind() == io::ErrorKind::NotFound => (path, String::new()),
+            // and if it can't be read, leave it alone and use a copy.
             Err(_) => (free_copy_path(&path), String::new()),
         };
+        // Remember:
         let file = Self {
+            // where it is,
             path,
+            // what is in it,
             on_disk: text.clone(),
+            // and that nothing has been saved yet.
             revision: 0,
         };
+        // Hand back the file and its text.
         (file, text)
     }
 
+    // Tells where the file is.
     pub fn path(&self) -> &Path {
+        // Give the place.
         &self.path
     }
 
     /// Call after the file has been renamed.
     pub fn moved_to(&mut self, path: PathBuf) {
+        // Remember the new place.
         self.path = path;
     }
 
@@ -688,96 +1105,144 @@ impl SceneFile {
     /// If another app changed the file, that version is left alone and ours
     /// goes into a copy beside it. `path` is then the copy's path.
     pub fn save(&mut self, text: &str, revision: u64) -> Result<()> {
+        // If something newer has been saved already:
         if revision < self.revision {
+            // Stop here: there is nothing to do.
             return Ok(());
         }
+        // If the file already has these words:
         if text == self.on_disk {
+            // note that this save is done.
             self.revision = revision;
+            // Stop here: there is nothing to do.
             return Ok(());
         }
+        // See if another app changed the file:
         let changed_elsewhere = match fs::read(&self.path) {
+            // it did if the words are neither the old ones nor the new ones.
             Ok(found) => found != self.on_disk.as_bytes() && found != text.as_bytes(),
             // Deleted by another app: writing it again brings the words back.
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            // If we can't tell, don't touch it.
             Err(e) => return Err(problem("save", e)),
         };
+        // If it was changed:
         if changed_elsewhere {
+            // leave it, and write to a copy instead.
             self.path = free_copy_path(&self.path);
         }
+        // Find the folder the file is in.
         if let Some(folder) = self.path.parent() {
+            // Make sure that it is there.
             fs::create_dir_all(folder).map_err(|e| problem("save", e))?;
         }
+        // Write the words safely.
         write_safely(&self.path, text).map_err(|e| problem("save", e))?;
+        // Remember what is in the file now.
         self.on_disk = text.into();
+        // Remember which save this was.
         self.revision = revision;
+        // Say that it worked.
         Ok(())
     }
 }
 
 /// Gives a copied scene a copy of the notes too, unless it already has some.
 pub fn copy_notes(from: &Path, to: &Path) -> Result<()> {
+    // Only if there are notes, and nothing at the new place:
     if from.exists() && !to.exists() {
+        // Copy them.
         fs::copy(from, to).map_err(|e| problem("copy the notes", e))?;
     }
+    // Say that it worked.
     Ok(())
 }
 
+// Puts a chapter and a file's name together.
 fn in_chapter(chapter: &str, file: &str) -> String {
+    // It depends on the chapter:
     match chapter {
+        // with none, use only the name,
         "" => file.to_string(),
+        // and otherwise put the chapter first.
         chapter => format!("{chapter}/{file}"),
     }
 }
 
+// Makes the folder that a file goes in.
 fn make_folder_for(path: &Path) -> Result<()> {
+    // Work out which folder that is.
     let folder = path.parent().unwrap_or(path);
+    // Make it, or say what went wrong.
     fs::create_dir_all(folder).map_err(|e| problem("make the folder", e))
 }
 
 /// Moves a notes file or folder, if there is one. Notes left at the new place
 /// by something that's gone are kept, out of the way.
 fn move_notes(from: &Path, to: &Path) -> Result<()> {
+    // If something is already there:
     if is_taken(from, to) {
+        // give it the name of a copy.
         fs::rename(to, free_copy_path(to)).map_err(|e| problem("move the old notes", e))?;
     }
+    // If there are notes to move:
     if from.exists() {
+        // Make the folder they go in.
         make_folder_for(to)?;
+        // Move them.
         fs::rename(from, to).map_err(|e| problem("move the notes", e))?;
     }
+    // Say that it worked.
     Ok(())
 }
 
 /// Writes a file that must not exist yet.
 fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
+    // Make the folder it goes in.
     make_folder_for(path)?;
+    // Make the file, but only if there isn't one.
     fs::File::create_new(path)
+        // If that worked:
         .and_then(|mut file| {
+            // Write everything into it.
             file.write_all(contents)?;
+            // Wait until it is really on the disk.
             file.sync_all()
         })
+        // If anything failed, say so.
         .map_err(|e| problem("write the file", e))
 }
 
 /// Removes a file, unless another app has changed it since it was read.
 fn remove_unchanged(path: &Path, contents: &[u8]) -> Result<()> {
+    // Look at the file:
     match fs::read(path) {
+        // if it is what we expect, remove it,
         Ok(now) if now == contents => fs::remove_file(path).map_err(|e| e.to_string()),
+        // if it is different, leave it,
         Ok(_) => Err("another app just changed it".into()),
+        // if it is gone already, that is fine,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        // and if something else went wrong, say so.
         Err(e) => Err(e.to_string()),
     }
 }
 
 /// Whether renaming `from` to `to` would land on another file.
 fn is_taken(from: &Path, to: &Path) -> bool {
+    // A way to write a path in small letters.
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    // If the two names differ by more than capitals:
     if lower(from) != lower(to) {
+        // just see if something is there.
         return to.exists();
     }
     // Macs treat `kitchen` and `Kitchen` as one file, so when only the capitals
     // change, look for a file with exactly the new name.
     let entries = to.parent().and_then(|folder| fs::read_dir(folder).ok());
+    // If the folder could be read:
     entries.is_some_and(|mut entries| {
+        // see if it has something with exactly this name.
         entries.any(|entry| entry.is_ok_and(|entry| Some(&*entry.file_name()) == to.file_name()))
     })
 }
@@ -785,46 +1250,76 @@ fn is_taken(from: &Path, to: &Path) -> bool {
 /// Writes to a temporary file, then swaps it in. A crash halfway leaves the old
 /// file whole.
 fn write_safely(path: &Path, text: &str) -> io::Result<()> {
+    // Choose a hidden name beside the real file.
     let temporary = path.with_file_name(format!(".{}.saving", last_part(path)));
+    // Make that file.
     let mut file = fs::File::create(&temporary)?;
+    // Write the text into it.
     file.write_all(text.as_bytes())?;
+    // Wait until it is really on the disk.
     file.sync_all()?;
+    // Swap it in for the real file, all at once.
     fs::rename(&temporary, path)
 }
 
+// Finds a name for a copy.
 fn free_copy_path(path: &Path) -> PathBuf {
+    // Take the file's name.
     let name = last_part(path);
+    // Cut the ending off:
     let (name, ending) = match name.strip_suffix(".md") {
+        // for a scene, that is “.md”,
         Some(name) => (name, ".md"),
+        // and anything else has none.
         None => (name.as_str(), ""),
     };
     // A copy of a copy is `copy 2`, not `copy) (copy`.
     let name = name.split(" (Zamysel copy").next().unwrap_or(name);
+    // Try the numbers 1, 2, 3 and so on:
     (1..)
+        // Make a name with the number:
         .map(|n| match n {
+            // the first copy has no number,
             1 => path.with_file_name(format!("{name} (Zamysel copy){ending}")),
+            // and the others do.
             n => path.with_file_name(format!("{name} (Zamysel copy {n}){ending}")),
         })
+        // Take the first one that isn't used.
         .find(|path| !path.exists())
+        // There always is one.
         .expect("there is always a free number")
 }
 
+// Finds every scene in a folder, and in the folders inside it.
 fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
+    // Look in the folder. If that can't be done,
     let Ok(entries) = fs::read_dir(folder) else {
+        // Stop here.
         return;
     };
+    // For each thing in it:
     for entry in entries.flatten() {
+        // Take its place and its name.
         let (path, name) = (entry.path(), last_part(&entry.path()));
+        // If it is hidden, or the folder for notes:
         if is_hidden(&path) || (inside.is_empty() && name == NOTES_FOLDER) {
+            // skip it.
             continue;
         }
+        // Write its path:
         let name = match inside {
+            // at the top, only the name,
             "" => name,
+            // and otherwise the folders first.
             inside => format!("{inside}/{name}"),
         };
+        // See what kind of thing it is:
         match entry.file_type() {
+            // look inside a folder,
             Ok(kind) if kind.is_dir() => find_scenes(&path, &name, found),
+            // and keep a file that ends in “.md”.
             Ok(kind) if kind.is_file() && name.ends_with(".md") => found.push(name),
+            // Ignore anything else.
             _ => {}
         }
     }
@@ -832,451 +1327,847 @@ fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
 
 /// Checks that a title can be used as a file name on a Mac and on Windows.
 fn file_name(name: &str) -> Result<&str> {
+    // Drop spaces from both ends.
     let name = name.trim();
+    // If nothing is left:
     if name.is_empty() {
+        // ask for a name.
         return Err("Give it a name first.".into());
     }
+    // If there is a full stop at either end:
     if name.starts_with('.') || name.ends_with('.') {
+        // say that it can't be there.
         return Err("A name can't start or end with a full stop.".into());
     }
+    // Look in the name
     if let Some(c) = name
+        // letter by letter
         .chars()
+        // for one that can't be in a file's name.
         .find(|c| c.is_control() || r#"/\:*?"<>|"#.contains(*c))
     {
+        // Say which one it is.
         return Err(format!("A name can't have {c} in it."));
     }
+    // If it is longer than a file's name can be:
     if name.len() > 200 {
+        // say so.
         return Err("That name is too long.".into());
     }
+    // Hand back the tidy name.
     Ok(name)
 }
 
+// Tells whether a file is hidden.
 fn is_hidden(path: &Path) -> bool {
+    // Hidden names start with a dot.
     last_part(path).starts_with('.')
 }
 
+// Tells the last part of a path, like “Scene 1.md”.
 fn last_part(path: &Path) -> String {
+    // Take the name,
     path.file_name()
+        // or nothing if there isn't one,
         .unwrap_or_default()
+        // and turn it into text,
         .to_string_lossy()
+        // of our own.
         .into_owned()
 }
 
+// Writes what went wrong in a way people can read.
 fn problem(action: &str, error: impl std::fmt::Display) -> String {
+    // What we were doing, and then why it failed.
     format!("Zamysel couldn't {action}: {error}")
 }
 
+// Turns a time into a number of seconds.
 fn seconds(time: SystemTime) -> u64 {
+    // Count from the start of 1970,
     time.duration_since(UNIX_EPOCH)
+        // in seconds, or 0 if it was before that.
         .map_or(0, |time| time.as_secs())
 }
 
+// Tells the time right now.
 fn now() -> u64 {
+    // Ask the computer's clock.
     seconds(SystemTime::now())
 }
 
+// Tells when a file was last changed.
 fn modified(path: &Path) -> u64 {
+    // Ask the disk about it,
     fs::metadata(path)
+        // take the time,
         .and_then(|data| data.modified())
+        // and turn it into seconds, or 0 if that fails.
         .map_or(0, seconds)
 }
 
+// Only include this part when testing.
 #[cfg(test)]
+// The tests for this file.
 mod tests {
+    // Let the tests use everything in this file.
     use super::*;
 
+    // Makes an empty library for a test.
     fn library() -> (tempfile::TempDir, Library) {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Put a library in it.
         let library = Library::new(dir.path().join("Zamysel"));
+        // Hand back both.
         (dir, library)
     }
 
+    // A quick way to see the scenes' paths.
     fn names(project: &OpenProject) -> Vec<&str> {
+        // Take the path of each one.
         project.scenes.iter().map(|s| s.path.as_str()).collect()
     }
 
+    // The next function is a test.
     #[test]
+    // Checks what a new project looks like.
     fn a_new_project_is_a_folder_with_one_empty_scene() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make one, with extra spaces in its name.
         let folder = library.create("  The Clockmaker ").unwrap();
+        // The folder has the tidy name.
         assert!(folder.ends_with("Zamysel/The Clockmaker"));
+        // Open that project.
         let project = OpenProject::open(&folder).unwrap();
+        // So has the project.
         assert_eq!(project.title(), "The Clockmaker");
+        // It has one chapter with one scene.
         assert_eq!(names(&project), ["Chapter 1/Scene 1.md"]);
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that goals are saved.
     fn project_goals_are_kept() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let mut project = OpenProject::open(&folder).unwrap();
+        // It starts with no goals.
         assert_eq!(project.goals(), Goals::default());
+        // Choose some:
         let goals = Goals {
+            // none for the scene,
             scene: None,
+            // ten thousand words,
             project: Some(10_000),
+            // and a day in August.
             deadline: Some(jiff::civil::date(2027, 8, 7)),
         };
+        // Set them.
         project.set_goals(goals);
+        // Save them.
         project.save_goals().unwrap();
+        // They are there when it is opened again.
         assert_eq!(OpenProject::open(&folder).unwrap().goals(), goals);
+        // The home page knows the goal too.
         assert_eq!(library.recent()[0].goal, Some(10_000));
     }
 
     /// Two chapters: One has A and B, Two has C. A and C have notes.
     fn small_book() -> (tempfile::TempDir, PathBuf, OpenProject) {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose a folder for the book.
         let folder = dir.path().join("Book");
+        // These are its files,
         for (path, text) in [
+            // a scene of two words,
             ("One/A.md", "a a"),
+            // a scene of one word,
             ("One/B.md", "b"),
+            // a scene in another chapter,
             ("Two/C.md", "c"),
+            // notes for the first scene,
             ("Scene notes/One/A.md", "notes a"),
+            // and notes for the last one.
             ("Scene notes/Two/C.md", "notes c"),
         ] {
+            // For each one:
+            // Write the file.
             write_new(&folder.join(path), text.as_bytes()).unwrap();
         }
+        // Open that project.
         let project = OpenProject::open(&folder).unwrap();
+        // Hand back all three.
         (dir, folder, project)
     }
 
     /// Stands in for the Trash.
     fn trash_in(dir: &tempfile::TempDir) -> impl Fn(&Path) -> Result<()> {
+        // Choose a folder to be the Trash.
         let trash = dir.path().join("Trash");
+        // Make it.
         fs::create_dir_all(&trash).unwrap();
+        // To put something in it:
         move |path| {
+            // move it there.
             fs::rename(path, trash.join(path.file_name().unwrap())).map_err(|e| e.to_string())
         }
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that scenes can be put in another order.
     fn scenes_can_be_reordered_and_moved_between_chapters() {
+        // Start with the small book.
         let (_dir, folder, mut project) = small_book();
+        // A quick way to read a file.
         let read = |path: &str| fs::read_to_string(folder.join(path));
+        // Move the first scene down by one.
         assert_eq!(project.move_scene(0, "One", 2), Ok(1));
+        // They have changed places.
         assert_eq!(names(&project), ["One/B.md", "One/A.md", "Two/C.md"]);
+        // Move it to the other chapter.
         assert_eq!(project.move_scene(1, "Two", 2), Ok(1));
+        // This is how it should be now.
         let order = ["One/B.md", "Two/A.md", "Two/C.md"];
+        // The list says so,
         assert_eq!(names(&project), order);
+        // and it still does when the project is opened again.
         assert_eq!(names(&OpenProject::open(&folder).unwrap()), order);
+        // The word count came with it.
         assert_eq!(project.scenes[1].words, 2);
+        // So did the text,
         assert_eq!(read("Two/A.md").unwrap(), "a a");
+        // and so did the notes.
         assert_eq!(read("Scene notes/Two/A.md").unwrap(), "notes a");
+        // Nothing is left at the old place.
         assert!(read("One/A.md").is_err());
 
         // A chapter goes when its last scene leaves.
         assert_eq!(project.move_scene(0, "Two", 99), Ok(2));
+        // The empty chapter is gone.
         assert!(!folder.join("One").exists());
     }
 
+    // The next function is a test.
     #[test]
-    fn moving_never_replaces_a_scene() {
-        let (_dir, folder, mut project) = small_book();
-        fs::write(folder.join("Two/A.md"), "another a").unwrap();
-        assert!(project.move_scene(0, "Two", 3).is_err());
-        assert_eq!(names(&project)[0], "One/A.md");
-        assert_eq!(fs::read_to_string(folder.join("One/A.md")).unwrap(), "a a");
+    // Checks that tags are found, and stay with their scene.
+    fn tags_are_read_and_follow_their_scene() {
+        // Start with the small book.
+        let (dir, folder, _) = small_book();
+        // Find the first scene's notes.
+        let notes = folder.join("Scene notes/One/A.md");
+        // Put two tags in them.
+        fs::write(&notes, "## Tags\n\ndraft, Anna\n\n## The idea\n\nidea\n").unwrap();
+        // Open that project.
+        let mut project = OpenProject::open(&folder).unwrap();
+        // A quick way to see which scenes have both tags:
+        let tagged = |project: &OpenProject| -> Vec<String> {
+            // take the project's
+            let tagged = project
+                // scenes,
+                .scenes
+                // Go through them one at a time.
+                .iter()
+                // keep the ones with both,
+                .filter(|s| s.tags == ["draft", "Anna"]);
+            // and give their paths.
+            tagged.map(|scene| scene.path.clone()).collect()
+        };
+        // The first scene has them.
+        assert_eq!(tagged(&project), ["One/A.md"]);
+        // Rename the scene.
+        project.rename_scene(0, "New").unwrap();
+        // Move it to the other chapter.
+        project.move_scene(0, "Two", 3).unwrap();
+        // Rename that chapter.
+        project.rename_chapter("Two", "Three").unwrap();
+        // The tags are still with it,
+        assert_eq!(tagged(&project), ["Three/New.md"]);
+        // Check that these two are the same:
         assert_eq!(
+            // and when the project is opened again,
+            tagged(&OpenProject::open(&folder).unwrap()),
+            // they are too.
+            ["Three/New.md"]
+        );
+        // Find where it is now.
+        let at = project.position("Three/New.md").unwrap();
+        // Delete it.
+        let mut deleted = project.delete_scene(at, trash_in(&dir)).unwrap();
+        // No scene has the tags now.
+        assert!(tagged(&project).is_empty());
+        // Bring it back.
+        project.restore(&mut deleted).unwrap();
+        // Check that these two are the same:
+        assert_eq!(
+            // When the project is opened again,
+            tagged(&OpenProject::open(&folder).unwrap()),
+            // the tags are back too.
+            ["Three/New.md"]
+        );
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that moving a scene can't destroy another.
+    fn moving_never_replaces_a_scene() {
+        // Start with the small book.
+        let (_dir, folder, mut project) = small_book();
+        // Put a file where the scene would go.
+        fs::write(folder.join("Two/A.md"), "another a").unwrap();
+        // Moving it there isn't allowed.
+        assert!(project.move_scene(0, "Two", 3).is_err());
+        // The list is as it was.
+        assert_eq!(names(&project)[0], "One/A.md");
+        // The scene is as it was.
+        assert_eq!(fs::read_to_string(folder.join("One/A.md")).unwrap(), "a a");
+        // Check that these two are the same:
+        assert_eq!(
+            // The file in the way
             fs::read_to_string(folder.join("Two/A.md")).unwrap(),
+            // is as it was too.
             "another a"
         );
+        // The notes haven't moved either.
         assert!(folder.join("Scene notes/One/A.md").exists());
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that chapters can be renamed.
     fn chapters_can_be_renamed() {
+        // Start with the small book.
         let (_dir, folder, mut project) = small_book();
+        // Open the second scene.
         project.remember_scene(1).unwrap();
+        // The name of another chapter isn't allowed.
         assert!(project.rename_chapter("One", "two").is_err());
+        // Nor is the name of the folder for notes.
         assert!(project.rename_chapter("One", "scene notes").is_err());
+        // A new name is fine.
         assert_eq!(project.rename_chapter("One", "Winter"), Ok("Winter".into()));
+        // The scenes are in the renamed chapter.
         assert_eq!(names(&project), ["Winter/A.md", "Winter/B.md", "Two/C.md"]);
+        // The same scene is still open.
         assert_eq!(project.last_scene(), 1);
+        // The notes have moved too.
         assert!(folder.join("Scene notes/Winter/A.md").exists());
+        // Check that these two are the same:
         assert_eq!(
+            // Changing only the capitals
             project.rename_chapter("Winter", "winter"),
+            // works as well.
             Ok("winter".into())
         );
+        // Open the project again.
         let again = OpenProject::open(&folder).unwrap();
+        // The new name and the order are still there.
         assert_eq!(names(&again), ["winter/A.md", "winter/B.md", "Two/C.md"]);
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that deleting is safe.
     fn a_deleted_scene_is_in_the_trash_and_can_come_back() {
+        // Start with the small book.
         let (dir, folder, mut project) = small_book();
+        // Delete the first scene.
         let mut deleted = project.delete_scene(0, trash_in(&dir)).unwrap();
+        // It is gone from the list.
         assert_eq!(names(&project), ["One/B.md", "Two/C.md"]);
+        // Its file is gone.
         assert!(!folder.join("One/A.md").exists());
+        // So are its notes.
         assert!(!folder.join("Scene notes/One/A.md").exists());
+        // A quick way to read a file in the Trash.
         let in_trash = |path: &str| fs::read_to_string(dir.path().join("Trash").join(path));
+        // The scene is there,
         assert_eq!(in_trash("A/One/A.md").unwrap(), "a a");
+        // and so are its notes.
         assert_eq!(in_trash("A/Scene notes/One/A.md").unwrap(), "notes a");
 
+        // Undo it.
         project.restore(&mut deleted).unwrap();
+        // The scene is back in its place.
         assert_eq!(names(&project), ["One/A.md", "One/B.md", "Two/C.md"]);
+        // A quick way to read a file.
         let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        // Its text is the same,
         assert_eq!(read("One/A.md"), "a a");
+        // and so are its notes.
         assert_eq!(read("Scene notes/One/A.md"), "notes a");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks Undo for a whole chapter.
     fn a_deleted_chapter_can_come_back() {
+        // Start with the small book.
         let (dir, folder, mut project) = small_book();
+        // Delete the first chapter.
         let mut deleted = project.delete_chapter("One", trash_in(&dir)).unwrap();
+        // Only the other one is left.
         assert_eq!(names(&project), ["Two/C.md"]);
+        // Its folder is gone.
         assert!(!folder.join("One").exists());
         // A new scene has taken the old name by the time Undo is pressed.
         write_new(&folder.join("One/A.md"), b"new a").unwrap();
+        // Undo the deleting.
         project.restore(&mut deleted).unwrap();
+        // A quick way to read a file.
         let read = |path: &str| fs::read_to_string(folder.join(path)).unwrap();
+        // The new scene is as it was.
         assert_eq!(read("One/A.md"), "new a");
+        // The old one came back as a copy.
         assert_eq!(read("One/A (Zamysel copy).md"), "a a");
+        // The other scene came back as itself.
         assert_eq!(read("One/B.md"), "b");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that a full Trash loses nothing.
     fn nothing_is_removed_unless_the_trash_has_it() {
+        // Start with the small book.
         let (dir, folder, mut project) = small_book();
+        // Pretend that the Trash has no room.
         let full = |_: &Path| Err("no room".to_string());
+        // Deleting fails.
         assert!(project.delete_chapter("One", full).is_err());
+        // All three scenes are still in the list.
         assert_eq!(names(&project).len(), 3);
+        // The text is still there,
         assert_eq!(fs::read_to_string(folder.join("One/A.md")).unwrap(), "a a");
+        // and so are the notes.
         assert!(folder.join("Scene notes/One/A.md").exists());
 
         // Another app changes the scene while it's on its way to the Trash.
         let trash = trash_in(&dir);
+        // A Trash during which the file changes:
         let changed = |path: &Path| {
+            // write something new in the scene,
             fs::write(folder.join("One/B.md"), "newer").unwrap();
+            // and then put the copy in the Trash.
             trash(path)
         };
+        // Deleting fails.
         assert!(project.delete_scene(1, changed).is_err());
+        // Check that these two are the same:
         assert_eq!(
+            // What the other app wrote
             fs::read_to_string(folder.join("One/B.md")).unwrap(),
+            // is still there.
             "newer"
         );
+        // The scene is still in the list.
         assert_eq!(names(&project).len(), 3);
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that a project always has a scene.
     fn the_last_scene_stays() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let mut project = OpenProject::open(&folder).unwrap();
+        // The only scene can't be deleted.
         assert!(project.delete_scene(0, |_| Ok(())).is_err());
+        // Nor can the only chapter.
         assert!(project.delete_chapter("Chapter 1", |_| Ok(())).is_err());
+        // The file is still there.
         assert!(folder.join("Chapter 1/Scene 1.md").exists());
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that a wrong date does no harm.
     fn a_damaged_deadline_does_not_stop_the_project_opening() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Find the settings.
         let settings = folder.join(SETTINGS_FILE);
+        // Write a file:
         fs::write(
+            // the settings,
             &settings,
+            // with a deadline that isn't a date and a goal of 0.
             "title = \"Book\"\ndeadline = \"soon\"\ngoal = 0\n",
         )
+        // Fail the test if that went wrong.
         .unwrap();
+        // Open that project.
         let project = OpenProject::open(&folder).unwrap();
+        // It opens, with no goals.
         assert_eq!(project.goals(), Goals::default());
+        // What was written there is kept.
         assert!(fs::read_to_string(settings).unwrap().contains("soon"));
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that a project can't be made twice.
     fn a_new_project_never_replaces_an_old_one() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Find its first scene.
         let scene = folder.join("Chapter 1/Scene 1.md");
+        // Write something in it.
         fs::write(&scene, "precious").unwrap();
+        // Making the same project again isn't allowed.
         assert!(library.create("Book").is_err());
+        // The words are still there.
         assert_eq!(fs::read_to_string(scene).unwrap(), "precious");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks the names we can't use.
     fn names_that_cannot_be_files_are_refused() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Try each of these:
         for name in ["", "   ", "../up", "a/b", ".hidden", "what?", "end."] {
+            // none of them should be allowed.
             assert!(library.create(name).is_err(), "{name:?} was allowed");
         }
+        // Other alphabets and signs are fine.
         assert!(library.create("Кухня & the “letter”").is_ok());
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that what was written is saved.
     fn writing_is_there_after_reopening() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let project = OpenProject::open(&folder).unwrap();
+        // Find the first scene's file.
         let path = project.full_path(&project.scenes[0]);
+        // Open it.
         let (mut file, text) = SceneFile::open(path.clone()).unwrap();
+        // It is empty.
         assert_eq!(text, "");
+        // Write something and save it.
         file.save("She got twelve. 🕰️ Привет", 1).unwrap();
+        // Check that these two are the same:
         assert_eq!(
+            // Open it again:
             SceneFile::open(path).unwrap().1,
+            // the words are there.
             "She got twelve. 🕰️ Привет"
         );
 
+        // Ask what the home page would show.
         let recent = library.recent();
+        // It has four words.
         assert_eq!(recent[0].words, 4);
+        // The last line is right.
         assert_eq!(recent[0].last_line, "🕰️ Привет");
+        // So is the chapter.
         assert_eq!(recent[0].chapter, "Chapter 1");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that saves can't happen in the wrong order.
     fn a_late_save_cannot_undo_a_newer_one() {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose where the scene goes.
         let path = dir.path().join("a.md");
+        // Start with an empty file.
         fs::write(&path, "").unwrap();
+        // Open the scene.
         let (mut file, _) = SceneFile::open(path.clone()).unwrap();
+        // The second save gets there first.
         file.save("newer words", 2).unwrap();
+        // The first one arrives late.
         file.save("older", 1).unwrap();
+        // The newer words are still there.
         assert_eq!(fs::read_to_string(path).unwrap(), "newer words");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that another app's words are never lost.
     fn changes_from_another_app_are_kept_beside_ours() {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose where the scene goes.
         let path = dir.path().join("a.md");
+        // Start with one word.
         fs::write(&path, "start").unwrap();
+        // Open the scene.
         let (mut file, _) = SceneFile::open(path.clone()).unwrap();
+        // Another app changes the file.
         fs::write(&path, "from Obsidian").unwrap();
 
+        // Work out where our copy should go.
         let copy = dir.path().join("a (Zamysel copy).md");
+        // Save our words.
         file.save("ours", 1).unwrap();
+        // We are now writing in the copy.
         assert_eq!(file.path(), copy);
+        // The other app's words are still there.
         assert_eq!(fs::read_to_string(&path).unwrap(), "from Obsidian");
+        // Ours are in the copy.
         assert_eq!(fs::read_to_string(&copy).unwrap(), "ours");
         // From here on we carry on in the copy.
         file.save("ours, more", 2).unwrap();
+        // It is still the same copy.
         assert_eq!(file.path(), copy);
+        // The new words are in it.
         assert_eq!(fs::read_to_string(&copy).unwrap(), "ours, more");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that a file can be written again.
     fn a_deleted_file_comes_back_on_save() {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose a place inside a chapter.
         let path = dir.path().join("Chapter 1/a.md");
+        // Make the chapter.
         fs::create_dir(path.parent().unwrap()).unwrap();
+        // Write the file.
         fs::write(&path, "start").unwrap();
+        // Open the scene.
         let (mut file, _) = SceneFile::open(path.clone()).unwrap();
+        // Remove the whole chapter.
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        // Save again.
         file.save("start again", 1).unwrap();
+        // The file is back.
         assert_eq!(fs::read_to_string(path).unwrap(), "start again");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks what happens when saving fails.
     fn a_failed_save_says_so_and_can_be_tried_again() {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose where the scene goes.
         let path = dir.path().join("a.md");
+        // Start with one word.
         fs::write(&path, "start").unwrap();
+        // Open the scene.
         let (mut file, _) = SceneFile::open(path.clone()).unwrap();
         // A folder where the temporary file should go makes the write fail.
         let blocker = dir.path().join(".a.md.saving");
+        // Put a folder there.
         fs::create_dir(&blocker).unwrap();
+        // Saving fails, and says so.
         assert!(file.save("more", 1).is_err());
+        // The old words are still there.
         assert_eq!(fs::read_to_string(&path).unwrap(), "start");
+        // Take the folder away.
         fs::remove_dir(blocker).unwrap();
+        // Try again.
         file.save("more", 2).unwrap();
+        // This time it worked.
         assert_eq!(fs::read_to_string(path).unwrap(), "more");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks the order, with files we haven't seen before.
     fn scenes_keep_their_order_and_strays_are_shown_last() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let mut project = OpenProject::open(&folder).unwrap();
+        // Add a chapter. It comes second.
         assert_eq!(project.add_chapter().unwrap(), 1);
+        // Add a scene to the first chapter. It comes after the first.
         assert_eq!(project.add_scene("Chapter 1").unwrap(), 1);
+        // Rename the first scene. It shouldn't move.
         project.rename_scene(0, "Zebra").unwrap();
+        // Put a new file straight in the project's folder.
         fs::write(folder.join("A stray.md"), "found me").unwrap();
 
+        // Open that project.
         let project = OpenProject::open(&folder).unwrap();
+        // This is the order we expect:
         let expected = [
+            // the renamed scene,
             "Chapter 1/Zebra.md",
+            // the one added to its chapter,
             "Chapter 1/Scene 2.md",
+            // the other chapter's scene,
             "Chapter 2/Scene 1.md",
+            // and the new file last.
             "A stray.md",
         ];
+        // The scenes are in that order.
         assert_eq!(names(&project), expected);
+        // Look at the chapters.
         let chapters = project.chapters();
+        // The first has two scenes.
         assert_eq!(chapters[0], ("Chapter 1", vec![0, 1]));
+        // The new file isn't in any chapter.
         assert_eq!(chapters[2], ("", vec![3]));
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that renaming can't destroy a scene.
     fn renaming_never_replaces_another_scene() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let mut project = OpenProject::open(&folder).unwrap();
+        // Add a second scene.
         project.add_scene("Chapter 1").unwrap();
+        // Write something in the first.
         fs::write(folder.join("Chapter 1/Scene 1.md"), "one").unwrap();
+        // The second can't take its name.
         assert!(project.rename_scene(1, "Scene 1").is_err());
+        // Check that these two are the same:
         assert_eq!(
+            // The first scene
             fs::read_to_string(folder.join("Chapter 1/Scene 1.md")).unwrap(),
+            // is as it was.
             "one"
         );
+        // A new name is fine.
         project.rename_scene(1, "scene TWO").unwrap();
+        // So is changing only the capitals.
         project.rename_scene(1, "Scene Two").unwrap();
+        // The scene has the last name.
         assert_eq!(project.scenes[1].name(), "Scene Two");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks that notes stay with their scene.
     fn notes_follow_their_scene_and_are_not_scenes() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Open that project.
         let mut project = OpenProject::open(&folder).unwrap();
+        // Find where the first scene's notes go.
         let path = project.notes_path(&project.scenes[0]);
+        // Open them, even though there aren't any.
         let (mut file, text) = SceneFile::open_or_new(path.clone());
+        // They are empty.
         assert_eq!(text, "");
+        // Save nothing.
         file.save("", 1).unwrap();
+        // No folder is made for that.
         assert!(!folder.join(NOTES_FOLDER).exists(), "nothing to save yet");
+        // Save an idea.
         file.save("an idea", 2).unwrap();
 
         // Old notes already sitting at the new name are kept, not replaced.
         let new = folder.join("Scene notes/Chapter 1/Arrival.md");
+        // Put old notes there.
         fs::write(&new, "old notes").unwrap();
+        // Rename the scene.
         project.rename_scene(0, "Arrival").unwrap();
+        // Its own notes have moved with it.
         assert_eq!(fs::read_to_string(&new).unwrap(), "an idea");
+        // Work out where the old notes should be.
         let kept = new.with_file_name("Arrival (Zamysel copy).md");
+        // They are there.
         assert_eq!(fs::read_to_string(kept).unwrap(), "old notes");
+        // Nothing is left at the old place.
         assert!(!path.exists());
 
+        // Change only the capitals.
         project.rename_scene(0, "ARRIVAL").unwrap();
+        // The new name is used.
         assert_eq!(project.scenes[0].name(), "ARRIVAL");
+        // Check that these two are the same:
         assert_eq!(
+            // When the project is opened again,
             names(&OpenProject::open(&folder).unwrap()),
+            // there is still only one scene.
             ["Chapter 1/ARRIVAL.md"]
         );
     }
 
+    // The next function is a test.
     #[test]
+    // Checks notes that aren't really text.
     fn unreadable_notes_are_left_alone() {
+        // Make a temporary folder that cleans itself up.
         let dir = tempfile::tempdir().unwrap();
+        // Choose where the scene goes.
         let path = dir.path().join("a.md");
+        // Write a file that isn't text.
         fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+        // Open it as notes.
         let (mut file, _) = SceneFile::open_or_new(path.clone());
+        // Save our own.
         file.save("mine", 1).unwrap();
+        // The file is as it was.
         assert_eq!(fs::read(path).unwrap(), [0xff, 0xfe, 0x00]);
     }
 
+    // The next function is a test.
     #[test]
+    // Checks settings that we can't read.
     fn damaged_settings_are_left_alone_and_the_project_still_shows() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Find the settings.
         let settings = folder.join(SETTINGS_FILE);
+        // Break them.
         fs::write(&settings, "not [ toml").unwrap();
+        // The project can't be opened.
         assert!(OpenProject::open(&folder).is_err());
+        // It is still on the home page.
         assert_eq!(library.recent()[0].title, "Book");
+        // The file is as it was.
         assert_eq!(fs::read_to_string(settings).unwrap(), "not [ toml");
     }
 
+    // The next function is a test.
     #[test]
+    // Checks settings that we don't know.
     fn settings_from_a_newer_version_survive() {
+        // Make an empty library to try things in.
         let (_dir, library) = library();
+        // Make a project called “Book”.
         let folder = library.create("Book").unwrap();
+        // Find the settings.
         let settings = folder.join(SETTINGS_FILE);
+        // Read them.
         let mut text = fs::read_to_string(&settings).unwrap();
+        // Add something from the future.
         text.push_str("\n[future]\ntheme = \"paper\"\n");
+        // Write them back.
         fs::write(&settings, text).unwrap();
+        // Open the project, which saves its settings.
         OpenProject::open(&folder).unwrap();
+        // The new part is still there.
         assert!(fs::read_to_string(settings).unwrap().contains("paper"));
     }
 }
