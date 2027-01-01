@@ -1,10 +1,17 @@
 //! Decides which page is showing.
 
 // Borrow Rust's ways of naming and keeping a place on the disk.
-use std::path::{Path, PathBuf}; 
+use std::path::{Path, PathBuf};
 
 // Borrow the toolkit that draws the app.
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{
+    // what the Edit menu asks for, which every text box understands,
+    component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+    // its everyday building tools,
+    prelude::*,
+    // and everything else at its top level.
+    *,
+};
 
 // Borrow these from our own files:
 use crate::{
@@ -96,6 +103,23 @@ pub fn set_menus(typewriter: bool, markdown: bool, cx: &mut App) {
             MenuItem::action("Open Folder…", OpenFolder),
             // and Go to Home.
             MenuItem::action("Go to Home", GoHome),
+        ]),
+        // The Edit menu. The Mac adds the emoji picker to it by itself.
+        Menu::new("Edit").items([
+            // Take back the last change,
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            // or do it again.
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            // A line,
+            MenuItem::separator(),
+            // then take text out and keep it,
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            // only keep it,
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            // put it back in,
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            // and select everything.
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
         // The Find menu:
         Menu::new("Find").items([
