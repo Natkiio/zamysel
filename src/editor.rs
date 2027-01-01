@@ -17,6 +17,9 @@ use std::{
 use gpui_kit::{
     // The scrollbar has two parts: what we see, and what it moves.
     base::{Scrollbar, ScrollbarHandle},
+    // What the Edit menu can ask for. Every text box shares these, so that the
+    // menu works in all of them.
+    component::input::{Copy, Cut, Paste, Redo, SelectAll, ShowCharacterPalette, Undo},
     // The everyday building tools,
     prelude::*,
     // and everything else at its top level.
@@ -80,8 +83,6 @@ gpui_kit::actions!(
         SelectTop,
         // Select up to the end of the scene.
         SelectBottom,
-        // Select everything.
-        SelectAll,
         // taking things out,
         Backspace,
         // Take out the next letter.
@@ -92,16 +93,6 @@ gpui_kit::actions!(
         DeleteWordRight,
         // Start a new line.
         Enter,
-        // moving text around,
-        Copy,
-        // Copy and take out.
-        Cut,
-        // Put in what was copied.
-        Paste,
-        // Take back the last change.
-        Undo,
-        // Do it again.
-        Redo,
         // how the words look,
         Bold,
         // Make words italic.
@@ -248,6 +239,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-z", Undo, here),
         // Do it again.
         KeyBinding::new("cmd-shift-z", Redo, here),
+        // Show the Mac's window with emoji.
+        KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, here),
         // these change how words look,
         KeyBinding::new("cmd-b", Bold, here),
         // Make words italic.
@@ -1888,6 +1881,8 @@ impl Render for Editor {
             Undo => |e, w, cx| e.change(|s| { s.undo(); }, w, cx),
             // Do it again.
             Redo => |e, w, cx| e.change(|s| { s.redo(); }, w, cx),
+            // showing the Mac's window with emoji,
+            ShowCharacterPalette => |_e, w, _cx| w.show_character_palette(),
             // how words look,
             Bold => |e, w, cx| e.change(|s| s.format(Format::Bold), w, cx),
             // Make words italic.

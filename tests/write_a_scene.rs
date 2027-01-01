@@ -5,7 +5,14 @@
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 // Borrow the toolkit, and its way of testing windows.
-use gpui_kit::{test::TestWindowExt, *};
+use gpui_kit::{
+    // what the Edit menu asks for,
+    component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo},
+    // the tools for tests,
+    test::TestWindowExt,
+    // and everything else at its top level.
+    *,
+};
 // Borrow these from our own app:
 use zamysel::{
     // the app and its keys,
@@ -448,7 +455,7 @@ impl Writer {
 
 // The test starts here.
 /// The parts of this test. They share nothing, so they can run side by side.
-const PARTS: [(&str, fn()); 11] = [
+const PARTS: [(&str, fn()); 12] = [
     // Making a project and writing in it.
     ("writes", writes_a_scene),
     // Moving, renaming and deleting scenes.
@@ -457,6 +464,8 @@ const PARTS: [(&str, fn()); 11] = [
     ("typewriter", writes_in_typewriter_mode),
     // Bold, italics and headings.
     ("markdown", writes_markdown),
+    // The Edit menu.
+    ("edit", uses_the_edit_menu),
     // Light mode.
     ("light", writes_on_paper),
     // Finding and replacing words.
@@ -1401,6 +1410,92 @@ fn writes_markdown() {
     );
     // Save a picture called “17-home-without-symbols”.
     writer.takes_picture("17-home-without-symbols");
+}
+
+/// Uses the Edit menu in the story and in another text box.
+fn uses_the_edit_menu() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The scene will be here,
+    let scene = library.join("Book/Chapter 1/Scene 1.md");
+    // and its idea here.
+    let idea = library.join("Book/Scene notes/Chapter 1/Scene 1.md");
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // There is nothing to paste into on the home page, so the menu says so.
+    writer.acts(|window, cx| assert!(!window.is_action_available(&Paste, cx)));
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+
+    // Write something in the story.
+    writer.types("One two");
+    // Everything in the menu can be used here.
+    writer.acts(|window, cx| {
+        // These are all of them:
+        let menu: [&dyn Action; 6] = [&Undo, &Redo, &Cut, &Copy, &Paste, &SelectAll];
+        // each one should work.
+        assert!(
+            menu.iter()
+                .all(|item| window.is_action_available(*item, cx))
+        );
+    });
+    // Choose Select All.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(SelectAll), cx));
+    // Choose Cut.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Cut), cx));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // The scene is empty.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "");
+    // Choose Undo.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // The words are back.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "One two");
+    // Choose Redo.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Redo), cx));
+    // Choose Paste,
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Paste), cx));
+    // twice.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Paste), cx));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // What was cut is there two times.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "One twoOne two");
+
+    // Go to the box for the idea.
+    writer.clicks("idea");
+    // Write something there.
+    writer.types("Three");
+    // Choose Select All.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(SelectAll), cx));
+    // Choose Copy.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Copy), cx));
+    // Go to the end of it.
+    writer.presses("cmd-down");
+    // Choose Paste.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Paste), cx));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // The idea has it two times,
+    assert!(fs::read_to_string(&idea).unwrap().contains("ThreeThree"));
+    // Choose Undo.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+    // Wait 2 seconds.
+    writer.waits(2);
+    // and now only once.
+    let text = fs::read_to_string(&idea).unwrap();
+    // See that it is.
+    assert!(text.contains("Three") && !text.contains("ThreeThree"));
+    // None of that touched the story.
+    assert_eq!(fs::read_to_string(&scene).unwrap(), "One twoOne two");
 }
 
 /// Switches to light mode and back, on both pages, and sees that it is remembered.
