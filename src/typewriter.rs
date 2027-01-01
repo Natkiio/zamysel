@@ -13,7 +13,12 @@ use gpui_kit::{
 };
 
 // Borrow our colours and the writing page.
-use crate::{style::*, writing::WritingPage};
+use crate::{
+    // These are the colours,
+    style::*,
+    // and this is the page.
+    writing::{Shown, WritingPage},
+};
 
 /// The strip above the page, with the project's title.
 const TOP: f32 = 44.;
@@ -24,10 +29,15 @@ const NAME: f32 = 70.;
 impl WritingPage {
     // Turns it on or off.
     pub fn toggle_typewriter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // If a character isn't safe yet, stay there.
+        if !self.leave_characters(window, cx) {
+            // Stop here.
+            return;
+        }
         // Take the opposite of what it is now.
         let on = !self.project.typewriter();
         // It is for writing, so go back to the open scene.
-        self.showing_notes = false;
+        self.shown = Shown::Scene;
         // Save the choice. If that fails:
         if let Err(problem) = self.project.set_typewriter(on) {
             // Show the writer what went wrong.
