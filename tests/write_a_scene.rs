@@ -448,7 +448,7 @@ impl Writer {
 
 // The test starts here.
 /// The parts of this test. They share nothing, so they can run side by side.
-const PARTS: [(&str, fn()); 10] = [
+const PARTS: [(&str, fn()); 11] = [
     // Making a project and writing in it.
     ("writes", writes_a_scene),
     // Moving, renaming and deleting scenes.
@@ -467,6 +467,8 @@ const PARTS: [(&str, fn()); 10] = [
     ("notes", gathers_notes),
     // Hiding the panels and making them wider.
     ("panels", moves_panels),
+    // The page about the characters.
+    ("characters", keeps_characters),
     // Projects from other folders.
     ("folders", opens_folders),
 ];
@@ -2521,4 +2523,278 @@ fn opens_folders() {
     assert!(writer.sees(("scene", 1usize)));
     // and the words are safe.
     assert!(read(&chapter.join("Scene 1.md")).contains("Precious."));
+}
+
+/// Makes, changes, finds, deletes and brings back characters.
+fn keeps_characters() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Choose a folder to be the Trash.
+    let trash = dir.path().join("Trash");
+    // Make it.
+    fs::create_dir(&trash).unwrap();
+    // SAFETY: nothing else is running that reads the environment.
+    unsafe { std::env::set_var("ZAMYSEL_TRASH", &trash) };
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The project will be here,
+    let book = library.join("Book");
+    // and its characters here.
+    let people = book.join("Characters");
+    // A quick way to read someone's file.
+    let read = |name: &str| fs::read_to_string(people.join(format!("{name}.md"))).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Click “new-project”.
+    writer.clicks("new-project");
+    // Type “Book”.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+    // Write something in the scene.
+    writer.types("Rain.");
+
+    // Open the page about the characters.
+    writer.clicks("characters");
+    // Save a picture of it, with nobody there.
+    writer.takes_picture("40-no-characters");
+    // Looking doesn't make a folder.
+    assert!(!people.exists());
+    // Start someone new.
+    writer.clicks("new-character");
+    // Save a picture of the empty profile.
+    writer.takes_picture("41-new-character");
+    // Go back without writing anything.
+    writer.clicks("all-characters");
+    // Nobody was made.
+    assert!(!people.exists());
+
+    // Start again.
+    writer.clicks("new-character");
+    // The cursor is in the name already, so type it.
+    writer.types("Anna");
+    // Enter keeps the name, and goes on to the role.
+    writer.presses("enter");
+    // She has a file now.
+    assert_eq!(read("Anna"), "");
+    // Type the role.
+    writer.types("Main character");
+    // Go on to the age.
+    writer.presses("enter");
+    // Try things that aren't whole numbers:
+    for wrong in ["old", "-", ".", " "] {
+        // none of them can be typed.
+        writer.types(wrong);
+    }
+    // Type a number, one digit at a time.
+    writer.types("3");
+    // This is the other digit.
+    writer.types("4");
+    // A letter after it isn't taken either.
+    writer.types("x");
+    // Go on to the first part.
+    writer.presses("enter");
+    // Say how she looks.
+    writer.types("Tall, always in the same grey coat.");
+    // Click the part about what she wants.
+    writer.clicks(("part-text", 2usize));
+    // Say what that is.
+    writer.types("To hear her father say why he left");
+    // Wait until it is saved.
+    writer.waits(2);
+    // Everything is in the file, in plain words.
+    assert_eq!(
+        // This is the file,
+        read("Anna"),
+        // and this is all of it.
+        "Role: Main character\nAge: 34\n\n# Appearance\n\nTall, always in the same grey coat.\n\n# Motivation\n\nTo hear her father say why he left\n"
+    );
+
+    // Add a part of our own.
+    writer.clicks("add-part");
+    // Name it.
+    writer.types("Secrets");
+    // Go on to its text.
+    writer.presses("enter");
+    // Write a secret.
+    writer.types("She still has the letter.");
+    // Go back straight away. That saves it.
+    writer.clicks("all-characters");
+    // It is in the file.
+    assert!(read("Anna").ends_with("# Secrets\n\nShe still has the letter.\n"));
+
+    // Make three more people:
+    for (name, role) in [
+        // the clockmaker,
+        ("Pyotr", "The clockmaker"),
+        // the one who asks questions,
+        ("Vera", "Her sister"),
+        // and one with other letters.
+        ("Élodie", "A neighbour"),
+    ] {
+        // Start someone new.
+        writer.clicks("new-character");
+        // Type the name.
+        writer.types(name);
+        // Go on to the role.
+        writer.presses("enter");
+        // Type that.
+        writer.types(role);
+        // Go back.
+        writer.presses("escape");
+    }
+    // Everyone is there, in order.
+    assert_eq!(writer.reads(("character", 0usize)), "Anna");
+    // Élodie is next, whatever her accent.
+    assert_eq!(writer.reads(("character", 1usize)), "Élodie");
+
+    // Make a photo to choose, wider than it is tall.
+    let photo = dir.path().join("photo.png");
+    // Give it a colour that is easy to see.
+    let pixels = image::RgbImage::from_pixel(900, 600, image::Rgb([150, 90, 60]));
+    // Save it.
+    pixels.save(&photo).unwrap();
+    // SAFETY: nothing else is running that reads the environment.
+    unsafe { std::env::set_var("ZAMYSEL_PICK", &photo) };
+    // Open Anna.
+    writer.clicks(("character", 0usize));
+    // Add the picture.
+    writer.clicks("picture");
+    // Give it a moment.
+    writer.waits(2);
+    // A smaller copy is in the project,
+    assert!(people.join("Pictures/Anna.jpg").exists());
+    // and her file says so.
+    assert!(read("Anna").starts_with("![](<Pictures/Anna.jpg>)\n"));
+    // Our own photo is still there.
+    assert!(photo.exists());
+    // Save a picture of the profile.
+    writer.takes_picture("42-profile");
+    // Go back.
+    writer.clicks("all-characters");
+    // Save a picture of everyone.
+    writer.takes_picture("43-gallery");
+    // Show them as a list.
+    writer.clicks("as-list");
+    // Save a picture of that.
+    writer.takes_picture("44-list");
+    // Put the page in light mode.
+    writer.acts(|window, cx| window.dispatch_action(Box::new(LightMode), cx));
+
+    // Look for a word in a role.
+    writer.presses("cmd-f");
+    // This is the word.
+    writer.types("clock");
+    // Only Pyotr is left.
+    assert_eq!(writer.reads(("character", 0usize)), "Pyotr");
+    // There is nobody else.
+    assert!(!writer.sees(("character", 1usize)));
+    // Escape shows everyone again.
+    writer.presses("escape");
+    // This is the last one.
+    assert!(writer.sees(("character", 3usize)));
+
+    // Rename Anna through her menu.
+    writer.right_clicks(("character", 0usize));
+    // Click “Rename”.
+    writer.clicks("rename");
+    // The old name is selected, so type over it. That name is taken.
+    writer.types("Vera");
+    // Try to use it.
+    writer.presses("enter");
+    // She is still Anna, and Vera is still herself.
+    assert!(read("Anna").contains("Main character") && read("Vera").contains("sister"));
+    // Go back.
+    writer.clicks("all-characters");
+    // Try again.
+    writer.right_clicks(("character", 0usize));
+    // Click “Rename”.
+    writer.clicks("rename");
+    // This name is free.
+    writer.types("Anya");
+    // Leave at once, for the scene.
+    writer.clicks(("scene", 0usize));
+    // The file has the new name, and all of her words.
+    assert!(read("Anya").contains("the letter") && !people.join("Anna.md").exists());
+    // Write some more in the scene.
+    writer.types(" Wind.");
+    // Wait until it is saved.
+    writer.waits(2);
+    // The words went to the scene, not to a character.
+    let scene = fs::read_to_string(book.join("Chapter 1/Scene 1.md")).unwrap();
+    // Look for both.
+    assert!(
+        // Both should be there.
+        scene.contains("Rain.") && scene.contains("Wind."),
+        // If not, show what is.
+        "{scene}"
+    );
+
+    // Go back to the characters.
+    writer.clicks("characters");
+    // Someone wrote an age in words, in another app.
+    fs::write(people.join("Vera.md"), "Role: Her sister\nAge: about 30\n").unwrap();
+    // Open her profile.
+    writer.clicks(("character", 3usize));
+    // Change another part of it.
+    writer.clicks(("part-text", 4usize));
+    // This is the change.
+    writer.types("Sings.");
+    // Go back, which saves it.
+    writer.clicks("all-characters");
+    // The words in the age are still there.
+    assert_eq!(
+        // This is her file,
+        read("Vera"),
+        // and this is all of it.
+        "Role: Her sister\nAge: about 30\n\n# Notes\n\nSings.\n"
+    );
+    // Move Anya to the Trash.
+    writer.right_clicks(("character", 0usize));
+    // Click that.
+    writer.clicks("delete");
+    // She is gone,
+    assert!(!people.join("Anya.md").exists() && !people.join("Pictures/Anna.jpg").exists());
+    // but the Trash has her.
+    assert!(trash.join("Anya/Anya.md").exists());
+    // Bring her back.
+    writer.clicks("undo");
+    // Her words are there,
+    assert!(read("Anya").contains("the letter"));
+    // and so is her picture.
+    assert!(people.join("Pictures/Anna.jpg").exists());
+
+    // Another app changes her file while she is open.
+    writer.clicks(("character", 0usize));
+    // This is what it writes.
+    fs::write(people.join("Anya.md"), "Theirs.").unwrap();
+    // We write something too.
+    writer.clicks(("part-text", 4usize));
+    // This is ours.
+    writer.types("Mine.");
+    // Wait until it is saved.
+    writer.waits(2);
+    // Their words are untouched,
+    assert_eq!(read("Anya"), "Theirs.");
+    // and ours are in a copy.
+    assert!(read("Anya (Zamysel copy)").contains("Mine."));
+
+    // Going home saves what was just typed.
+    writer.types(" More.");
+    // Press Cmd-Shift-H, to go home.
+    writer.presses("cmd-shift-h");
+    // It is in the file.
+    assert!(read("Anya (Zamysel copy)").contains("Mine. More."));
+    // Open the project again.
+    writer.clicks("carry-on");
+    // It still has only one scene.
+    assert!(writer.sees(("scene", 0usize)) && !writer.sees(("scene", 1usize)));
+    // Go to the characters.
+    writer.clicks("characters");
+    // The list is remembered. Save a picture of it.
+    writer.takes_picture("45-list-light");
+    // Open Pyotr.
+    writer.clicks(("character", 3usize));
+    // Save a picture of him in light mode.
+    writer.takes_picture("46-profile-light");
 }

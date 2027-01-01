@@ -6,7 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // Borrow these from the toolkit that draws the app:
 use gpui_kit::{
     // its dark and light looks,
-    component::{Theme, ThemeMode},
+    component::{
+        // This is where those are,
+        Theme,
+        // and which of them is used,
+        ThemeMode,
+        // and this is its box to type in.
+        input::{Input, InputState},
+    },
     // its everyday building tools,
     prelude::*,
     // and everything else at its top level.
@@ -16,7 +23,7 @@ use gpui_kit::{
 // Pack these pictures into the app:
 gpui_kit::assets::icon_assets!(pub Icons, [
     // the ones we use, by name.
-    ArrowRight, Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Library, PanelLeft, PanelRight, Plus, Search, Settings, StickyNote, Tag, Target, X,
+    ArrowLeft, ArrowRight, Book, ChartColumn, ChevronDown, ChevronRight, ChevronUp, FileText, Files, FolderOpen, House, Image, LayoutGrid, Library, List, PanelLeft, PanelRight, Plus, Search, Settings, StickyNote, Tag, Target, Users, X,
 ]);
 
 /// A colour of the app: how it is in dark mode, and how it is on light paper.
@@ -392,4 +399,125 @@ pub fn cancel_button() -> impl Clickable {
         .hover(|style| style.bg(color(HOVER)))
         // Write “Cancel” in it.
         .child("Cancel")
+}
+
+/// A box for looking something up, with a magnifying glass in it.
+pub fn search_box(
+    // Its name, for our tests.
+    id: &'static str,
+    // What it is for, for screen readers.
+    label: &'static str,
+    // The words in it.
+    search: &Entity<InputState>,
+    // The window we are in.
+    window: &Window,
+    // The app, to see if it is being typed in.
+    cx: &App,
+    // It gives back the box.
+) -> impl Clickable + use<> {
+    // See if the box is being typed in.
+    let typing = search.focus_handle(cx).is_focused(window);
+    // Start a box.
+    div()
+        // Give it the name we were given.
+        .id(id)
+        // Let our tests find it.
+        .test_support()
+        // Let it take up the free space.
+        .flex_1()
+        // Let it shrink if it has to.
+        .min_w_0()
+        // Make it 36 points tall.
+        .h(px(36.))
+        // Lay its contents out in a line.
+        .flex()
+        // Line them up along the middle.
+        .items_center()
+        // Leave 10 points inside it, on the left.
+        .pl(px(10.))
+        // Round its corners by 6 points.
+        .rounded(px(6.))
+        // Draw a thin line around it,
+        .border_1()
+        // which is stronger while it is being typed in.
+        .border_color(color(if typing { TYPING } else { LINE }))
+        // Start with a magnifying glass,
+        .child(
+            // from the toolkit's pictures,
+            icon("icons/search.svg")
+                // a little smaller than usual,
+                .size(px(18.))
+                // and in grey.
+                .text_color(color(TEXT_MUTED)),
+        )
+        // Then the box to type in.
+        .child(
+            // This is the toolkit's box.
+            Input::new(search)
+                // Leave out its own line.
+                .appearance(false)
+                // Tell screen readers what it is for.
+                .aria_label(label)
+                // Make the text 16 points in size.
+                .text_size(px(16.))
+                // Let it take up the free space.
+                .flex_1(),
+        )
+}
+
+/// A message in the middle of a page.
+pub fn message(title: &'static str, hint: Option<&'static str>) -> Div {
+    // Start a box.
+    div()
+        // Fill the space there is.
+        .size_full()
+        // Lay its contents out from top to bottom,
+        .flex()
+        // under each other,
+        .flex_col()
+        // in the middle from left to right,
+        .items_center()
+        // and a third of the way down.
+        .pt(relative(0.33))
+        // Leave 8 points between them.
+        .gap(px(8.))
+        // Start with the main words,
+        .child(
+            // in a box
+            div()
+                // with text 18 points in size,
+                .text_size(px(18.))
+                // a little bold.
+                .font_weight(FontWeight::SEMIBOLD)
+                // These are the words.
+                .child(title),
+        )
+        // and end with a hint in grey, if there is one.
+        .children(hint.map(|hint| div().text_color(color(TEXT_MUTED)).child(hint)))
+}
+
+// Makes one choice in the menu.
+pub fn menu_row(id: &'static str, label: &'static str) -> impl Clickable {
+    // Start a box.
+    div()
+        // Give it the name we were given.
+        .id(id)
+        // Let our tests find it.
+        .test_support()
+        // Make it 34 points tall.
+        .h(px(34.))
+        // Leave 12 points inside it, on the left and right.
+        .px(px(12.))
+        // Lay its contents out in a line.
+        .flex()
+        // Line them up along the middle.
+        .items_center()
+        // Round its corners by 6 points.
+        .rounded(px(6.))
+        // Show the hand pointer over it.
+        .cursor_pointer()
+        // Fill it with the chosen colour while the mouse is over it.
+        .hover(|style| style.bg(color(SELECTED)))
+        // Write what it does.
+        .child(label)
 }

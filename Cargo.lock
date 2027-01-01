@@ -8827,6 +8827,7 @@ name = "zamysel"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "jiff 1.1.1",
  "markdown",
  "objc2-foundation 0.3.2",

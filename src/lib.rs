@@ -53,3 +53,9 @@ pub mod progress;
 pub mod style;
 // The writing page.
 pub mod writing;
+// The people in the story,
+pub mod cast;
+// the page about them,
+pub mod characters;
+// and what is known about them.
+pub mod profile;

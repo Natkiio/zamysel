@@ -42,6 +42,10 @@ use crate::{
 const SETTINGS_FILE: &str = "zamysel.toml";
 /// Holds one file of notes for each scene, in the same chapter folders.
 const NOTES_FOLDER: &str = "Scene notes";
+/// Holds one file for each character, unless a chapter is called that already.
+const CHARACTERS_FOLDER: &str = "Characters";
+/// The folder for characters in a project with such a chapter.
+const OTHER_CHARACTERS_FOLDER: &str = "Character profiles";
 
 /// Errors are plain sentences, ready to show to the writer.
 pub type Result<T> = std::result::Result<T, String>;
@@ -457,6 +461,10 @@ struct Settings {
     panel_width: Option<f32>,
     // Whether typewriter mode is on.
     typewriter: bool,
+    /// The folder with the characters. Its files aren't scenes.
+    characters: Option<String>,
+    /// The writer likes the characters in a list, not as pictures.
+    characters_as_list: bool,
     /// Anything a newer Zamysel wrote is kept as it was.
     #[serde(flatten)]
     // Anything we don't know, kept so that it isn't lost.
@@ -607,6 +615,71 @@ impl OpenProject {
     pub fn notes_path(&self, scene: &Scene) -> PathBuf {
         // The same place, but inside the folder for notes.
         self.folder.join(NOTES_FOLDER).join(&scene.path)
+    }
+
+    // The name of the folder with the characters, if there is one.
+    fn characters_name(&self) -> Option<&str> {
+        // Take it from the settings.
+        let name = self.settings.characters.as_deref()?;
+        // Someone may have changed that by hand, so it has to be a plain name
+        let plain = file_name(name).is_ok_and(|tidy| tidy == name);
+        // that isn't used for something else.
+        (plain && !name.eq_ignore_ascii_case(NOTES_FOLDER)).then_some(name)
+    }
+
+    /// Where the characters are. A project that never had any has no such place.
+    pub fn characters_folder(&self) -> Option<PathBuf> {
+        // Put its name after the project's folder.
+        self.characters_name().map(|name| self.folder.join(name))
+    }
+
+    /// Finds a place for the characters, and remembers it before anything is put
+    /// there. That way their files can never be taken for scenes.
+    pub fn make_characters_folder(&mut self) -> Result<PathBuf> {
+        // If there is one already:
+        if let Some(folder) = self.characters_folder() {
+            // use that.
+            return Ok(folder);
+        }
+        // These are the names to try:
+        let names = [CHARACTERS_FOLDER, OTHER_CHARACTERS_FOLDER].map(String::from);
+        // after those, the second one with a number.
+        let more = (2..).map(|n| format!("{OTHER_CHARACTERS_FOLDER} {n}"));
+        // Take the first that is free, so a chapter with that name stays a chapter.
+        let free = names
+            // go through them,
+            .into_iter()
+            // then through the ones with numbers,
+            .chain(more)
+            // until there is one that isn't used.
+            .find(|name| !self.folder.join(name).exists());
+        // Keep it.
+        self.settings.characters = free;
+        // Save that. If it fails:
+        if let Err(problem) = self.write_settings() {
+            // there is no such place after all,
+            self.settings.characters = None;
+            // and the writer should know.
+            return Err(problem);
+        }
+        // Hand it back.
+        self.characters_folder()
+            // and say so if there is none.
+            .ok_or("The characters have no folder yet.".into())
+    }
+
+    /// Whether the writer likes the characters in a list.
+    pub fn characters_as_list(&self) -> bool {
+        // It is in the settings.
+        self.settings.characters_as_list
+    }
+
+    // Changes that, and remembers it.
+    pub fn set_characters_as_list(&mut self, list: bool) -> Result<()> {
+        // Keep the choice.
+        self.settings.characters_as_list = list;
+        // Save the settings, and say whether that worked.
+        self.write_settings()
     }
 
     // Tells whether the panel on the right is open.
@@ -778,7 +851,7 @@ impl OpenProject {
         // Start with no files.
         let mut paths = Vec::new();
         // Find every scene in the project's folder.
-        find_scenes(&self.folder, "", &mut paths);
+        find_scenes(&self.folder, "", self.characters_name(), &mut paths);
         // Make a list of each scene's place in the order:
         let place: HashMap<&str, usize> = self
             // take the settings,
@@ -1048,6 +1121,19 @@ impl OpenProject {
                 "Zamysel keeps your notes in “{NOTES_FOLDER}”. Try another name."
             ));
         }
+        // If it is the name of the folder for characters:
+        if self
+            // take that name, if there is one,
+            .characters_name()
+            // and compare it. Capitals don't matter.
+            .is_some_and(|ours| ours.eq_ignore_ascii_case(&new))
+        {
+            // say no, and explain why.
+            return Err(format!(
+                // This is what to say.
+                "Zamysel keeps your characters in “{new}”. Try another name."
+            ));
+        }
         // Work out where the folder is and where it goes.
         let (from, to) = (self.folder.join(chapter), self.folder.join(&new));
         // If something is already there:
@@ -1179,44 +1265,25 @@ impl OpenProject {
             });
         }
 
-        // One folder in the Trash, laid out like the project.
-        let temporary = std::env::temp_dir().join(format!(
-            // Its name has two numbers in it,
-            "zamysel-{}-{}",
-            // this app's own number,
-            std::process::id(),
-            // and the time:
-            SystemTime::now()
-                // since 1970,
-                .duration_since(UNIX_EPOCH)
-                // or 0 if the clock is wrong,
-                .unwrap_or_default()
-                // in very small steps, so that no two are the same.
-                .as_nanos()
-        ));
-        // Inside it, make a folder with the name for the Trash.
-        let bundle = temporary.join(&name);
-        // Try all of this:
-        let copied = (|| {
-            // For each scene:
-            for deleted in &scenes {
-                // Write a copy of its text.
-                write_new(&bundle.join(&deleted.scene.path), &deleted.text)?;
-                // If it has notes:
-                if let Some(notes) = &deleted.notes {
-                    // Work out where they go.
-                    let path = bundle.join(NOTES_FOLDER).join(&deleted.scene.path);
-                    // Write a copy of them too.
-                    write_new(&path, notes)?;
-                }
+        // Start a list of what goes in the Trash.
+        let mut files = Vec::new();
+        // For each scene:
+        for deleted in &scenes {
+            // Its text goes in the same folder as before.
+            files.push((PathBuf::from(&deleted.scene.path), &deleted.text[..]));
+            // If it has notes:
+            if let Some(notes) = &deleted.notes {
+                // they do too.
+                files.push((
+                    // This is where they go,
+                    Path::new(NOTES_FOLDER).join(&deleted.scene.path),
+                    // and this is what is in them.
+                    &notes[..],
+                ));
             }
-            // Put the whole folder in the Trash.
-            trash(&bundle)
-        })();
-        // Clear away the temporary folder.
-        let _ = fs::remove_dir_all(&temporary);
-        // If any of that went wrong, stop here. Nothing is lost.
-        copied.map_err(|e| failed(&e))?;
+        }
+        // Put a copy of all of it there. If that fails, stop here. Nothing is lost.
+        put_in_trash(&name, &files, trash).map_err(|e| failed(&e))?;
 
         // So far all is well.
         let mut removed = Ok(());
@@ -1354,8 +1421,16 @@ pub struct SceneFile {
 impl SceneFile {
     /// Opens a scene and returns its text.
     pub fn open(path: PathBuf) -> Result<(Self, String)> {
+        // Do it in the usual way.
+        Self::open_the("scene", path)
+    }
+
+    /// Opens a file. `what` says what is in it, for when that goes wrong.
+    pub fn open_the(what: &str, path: PathBuf) -> Result<(Self, String)> {
         // Read the text, or say what went wrong.
-        let text = fs::read_to_string(&path).map_err(|e| problem("open the scene", e))?;
+        let text =
+            // This is how to do that.
+            fs::read_to_string(&path).map_err(|e| problem(&format!("open the {what}"), e))?;
         // Remember:
         let file = Self {
             // where it is,
@@ -1504,8 +1579,51 @@ fn move_notes(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Puts copies of files in the Trash, together in a folder with this name.
+pub(crate) fn put_in_trash(
+    // What to call the folder.
+    name: &str,
+    // Where each file goes in it, and what is in the file.
+    files: &[(PathBuf, &[u8])],
+    // How to put something in the Trash.
+    trash: impl Fn(&Path) -> Result<()>,
+    // It gives back whether it worked.
+) -> Result<()> {
+    // Make the copies in a temporary folder.
+    let temporary = std::env::temp_dir().join(format!(
+        // Its name has two numbers in it,
+        "zamysel-{}-{}",
+        // this app's own number,
+        std::process::id(),
+        // and the time:
+        SystemTime::now()
+            // since 1970,
+            .duration_since(UNIX_EPOCH)
+            // or 0 if the clock is wrong,
+            .unwrap_or_default()
+            // in very small steps, so that no two are the same.
+            .as_nanos()
+    ));
+    // Inside it, make a folder with the name for the Trash.
+    let bundle = temporary.join(name);
+    // Try all of this:
+    let copied = (|| {
+        // For each file:
+        for (path, contents) in files {
+            // Write a copy.
+            write_new(&bundle.join(path), contents)?;
+        }
+        // Put the whole folder in the Trash.
+        trash(&bundle)
+    })();
+    // Clear away the temporary folder.
+    let _ = fs::remove_dir_all(&temporary);
+    // Say whether it worked.
+    copied
+}
+
 /// Writes a file that must not exist yet.
-fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
     // Make the folder it goes in.
     make_folder_for(path)?;
     // Make the file, but only if there isn't one.
@@ -1522,7 +1640,7 @@ fn write_new(path: &Path, contents: &[u8]) -> Result<()> {
 }
 
 /// Removes a file, unless another app has changed it since it was read.
-fn remove_unchanged(path: &Path, contents: &[u8]) -> Result<()> {
+pub(crate) fn remove_unchanged(path: &Path, contents: &[u8]) -> Result<()> {
     // Look at the file:
     match fs::read(path) {
         // if it is what we expect, remove it,
@@ -1537,7 +1655,7 @@ fn remove_unchanged(path: &Path, contents: &[u8]) -> Result<()> {
 }
 
 /// Whether renaming `from` to `to` would land on another file.
-fn is_taken(from: &Path, to: &Path) -> bool {
+pub(crate) fn is_taken(from: &Path, to: &Path) -> bool {
     // A way to write a path in small letters.
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
     // If the two names differ by more than capitals:
@@ -1599,7 +1717,17 @@ pub(crate) fn free_copy_path(path: &Path) -> PathBuf {
 }
 
 // Finds every scene in a folder, and in the folders inside it.
-fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
+fn find_scenes(
+    // The folder to look in.
+    folder: &Path,
+    // How that folder is called inside the project.
+    inside: &str,
+    // The folder with the characters, if there is one.
+    characters: Option<&str>,
+    // The scenes we have found.
+    found: &mut Vec<String>,
+    // It gives back nothing.
+) {
     // Look in the folder. If that can't be done,
     let Ok(entries) = fs::read_dir(folder) else {
         // Stop here.
@@ -1609,8 +1737,12 @@ fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
     for entry in entries.flatten() {
         // Take its place and its name.
         let (path, name) = (entry.path(), last_part(&entry.path()));
-        // If it is hidden, or the folder for notes:
-        if is_hidden(&path) || (inside.is_empty() && name == NOTES_FOLDER) {
+        // Some folders at the top hold something else:
+        let ours = name == NOTES_FOLDER
+            // the one for notes, and the one for characters.
+            || characters.is_some_and(|ours| ours.eq_ignore_ascii_case(&name));
+        // If it is hidden, or one of those:
+        if is_hidden(&path) || (inside.is_empty() && ours) {
             // skip it.
             continue;
         }
@@ -1624,7 +1756,7 @@ fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
         // See what kind of thing it is:
         match entry.file_type() {
             // look inside a folder,
-            Ok(kind) if kind.is_dir() => find_scenes(&path, &name, found),
+            Ok(kind) if kind.is_dir() => find_scenes(&path, &name, characters, found),
             // and keep a file that ends in “.md”.
             Ok(kind) if kind.is_file() && name.ends_with(".md") => found.push(name),
             // Ignore anything else.
@@ -1634,7 +1766,7 @@ fn find_scenes(folder: &Path, inside: &str, found: &mut Vec<String>) {
 }
 
 /// Checks that a title can be used as a file name on a Mac and on Windows.
-fn file_name(name: &str) -> Result<&str> {
+pub(crate) fn file_name(name: &str) -> Result<&str> {
     // Drop spaces from both ends.
     let name = name.trim();
     // If nothing is left:
@@ -1667,7 +1799,7 @@ fn file_name(name: &str) -> Result<&str> {
 }
 
 // Tells whether a file is hidden.
-fn is_hidden(path: &Path) -> bool {
+pub(crate) fn is_hidden(path: &Path) -> bool {
     // Hidden names start with a dot.
     last_part(path).starts_with('.')
 }
@@ -2063,6 +2195,80 @@ mod tests {
             // the tags are back too.
             ["Three/New.md"]
         );
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks that characters are never taken for scenes.
+    fn characters_are_not_scenes() {
+        // Start with the small book.
+        let (_dir, folder, mut project) = small_book();
+        // Remember its scenes and how many words they have.
+        let (before, words) = (project.scenes.clone(), project.words());
+        // It has no place for characters yet.
+        assert_eq!(project.characters_folder(), None);
+        // Find one.
+        let characters = project.make_characters_folder().unwrap();
+        // It has the usual name,
+        assert_eq!(characters, folder.join("Characters"));
+        // and isn't there until someone is put in it.
+        assert!(!characters.exists());
+        // Put someone there.
+        fs::create_dir_all(characters.join("Pictures")).unwrap();
+        // This is her file.
+        fs::write(
+            // This is where it goes,
+            characters.join("Anna.md"),
+            // and this is what is in it.
+            "# Notes\n\nMany more words here",
+        )
+        // Fail the test if that went wrong.
+        .unwrap();
+        // Look at the project again.
+        project.rescan();
+        // Its scenes are the same,
+        assert_eq!(project.scenes, before);
+        // and so they are after opening it again.
+        let mut project = OpenProject::open(&folder).unwrap();
+        // The words are the same too.
+        assert_eq!((&project.scenes, project.words()), (&before, words));
+        // The place is remembered.
+        assert_eq!(project.make_characters_folder().unwrap(), characters);
+        // A chapter can't get that name, whatever its capitals.
+        let chapter = project.scenes[0].chapter().to_string();
+        // Try it.
+        let refused = project.rename_chapter(&chapter, "characters").unwrap_err();
+        // It says why.
+        assert!(refused.contains("keeps your characters"));
+        // Someone puts a strange place in the settings:
+        for name in ["../Other", "", "Scene notes", ".."] {
+            // this one.
+            project.settings.characters = Some(name.into());
+            // It isn't used.
+            assert_eq!(project.characters_folder(), None);
+        }
+    }
+
+    // The next function is a test.
+    #[test]
+    // Checks a book with a chapter called “Characters”.
+    fn a_chapter_called_characters_stays_a_chapter() {
+        // Start with the small book.
+        let (_dir, folder, mut project) = small_book();
+        // Take its first chapter.
+        let chapter = project.scenes[0].chapter().to_string();
+        // Give it that name.
+        project.rename_chapter(&chapter, "Characters").unwrap();
+        // Remember its scenes.
+        let before = project.scenes.clone();
+        // Find a place for the characters.
+        let characters = project.make_characters_folder().unwrap();
+        // It is somewhere else.
+        assert_eq!(characters, folder.join("Character profiles"));
+        // Open the project again.
+        let project = OpenProject::open(&folder).unwrap();
+        // The chapter still has its scenes.
+        assert_eq!(project.scenes, before);
     }
 
     // The next function is a test.

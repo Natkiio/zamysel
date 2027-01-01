@@ -16,6 +16,8 @@ use gpui_kit::{
 
 // Borrow these from our own files:
 use crate::{
+    // a character that was deleted,
+    cast::DeletedCharacter,
     // the storage code, and what it hands back for Undo,
     store::{self, Deleted},
     // our colours and shared pieces,
@@ -132,6 +134,8 @@ pub struct Managing {
     pub landing: Option<Landing>,
     // What was just deleted, for Undo.
     pub deleted: Option<Deleted>,
+    /// A character that Undo can still bring back. Only one of the two is kept.
+    deleted_character: Option<DeletedCharacter>,
     /// The deleted scene was the open one, so Undo opens it again.
     reopen: Option<String>,
     // The timer that hides the Undo message.
@@ -434,18 +438,10 @@ impl WritingPage {
                 self.managing.reopen = was_open.then_some(open);
                 // Keep what is needed for Undo.
                 self.managing.deleted = Some(deleted);
-                // Start a timer:
-                self.managing.hide_undo = Some(cx.spawn(async move |page, cx| {
-                    // wait 10 seconds,
-                    cx.background_executor().timer(UNDO_FOR).await;
-                    // and then, if the page is still there,
-                    let _ = page.update(cx, |page, cx| {
-                        // take the Undo message away.
-                        page.managing.deleted = None;
-                        // Ask for this to be drawn again.
-                        cx.notify();
-                    });
-                }));
+                // Only the last thing can be brought back.
+                self.managing.deleted_character = None;
+                // Take the message away after a while.
+                self.hide_undo_later(cx);
             }
             // If it failed, show the writer why.
             Err(problem) => self.notice = Some(problem),
@@ -456,8 +452,60 @@ impl WritingPage {
         self.focus_editor(window, cx);
     }
 
+    // Takes the message with Undo away after a while.
+    fn hide_undo_later(&mut self, cx: &mut Context<Self>) {
+        // Start a job that waits:
+        self.managing.hide_undo = Some(cx.spawn(async move |page, cx| {
+            // wait a little.
+            cx.background_executor().timer(UNDO_FOR).await;
+            // Then, if the page is still there:
+            let _ = page.update(cx, |page, cx| {
+                // forget the scenes,
+                page.managing.deleted = None;
+                // and the character.
+                page.managing.deleted_character = None;
+                // Ask for this to be drawn again.
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A character went to the Trash, so offer to bring them back.
+    pub fn character_deleted(&mut self, deleted: &DeletedCharacter, cx: &mut Context<Self>) {
+        // Keep them.
+        self.managing.deleted_character = Some(deleted.clone());
+        // Only the last thing can be brought back.
+        self.managing.deleted = None;
+        // Take the message away after a while.
+        self.hide_undo_later(cx);
+        // Ask for this to be drawn again.
+        cx.notify();
+    }
+
     // Brings back what was just deleted.
     fn undo_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // If it was a character:
+        if let Some(deleted) = self.managing.deleted_character.take() {
+            // bring them back.
+            let result = self
+                // On their page,
+                .characters
+                // put them back.
+                .update(cx, |page, cx| page.restore(&deleted, cx));
+            // If that failed:
+            if let Err(problem) = result {
+                // say why,
+                self.notice = Some(problem);
+                // and keep them, so that it can be tried again.
+                self.managing.deleted_character = Some(deleted);
+                // The message stays until then.
+                self.managing.hide_undo = None;
+            }
+            // Ask for this to be drawn again,
+            cx.notify();
+            // and stop here.
+            return;
+        }
         // Take what was deleted. If there is nothing,
         let Some(mut deleted) = self.managing.deleted.take() else {
             // Stop here.
@@ -536,7 +584,19 @@ impl WritingPage {
     // Draws the message with the Undo button.
     pub fn undo_message(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         // Look at what was deleted, or draw nothing if there isn't anything.
-        let deleted = self.managing.deleted.as_ref()?;
+        let scenes = self.managing.deleted.as_ref().map(|deleted| &deleted.name);
+        // Or it was a character.
+        let character = self
+            // look at what we keep,
+            .managing
+            // if it is a character,
+            .deleted_character
+            // look at it, if there is one,
+            .as_ref()
+            // and take their name.
+            .map(|deleted| &deleted.name);
+        // Take the name, or draw nothing if there is none.
+        let name = scenes.or(character)?;
         // Draw the message:
         Some(
             // Start a box.
@@ -564,7 +624,7 @@ impl WritingPage {
                 // Give it a soft shadow.
                 .shadow_lg()
                 // Say what is in the Trash.
-                .child(format!("“{}” is in the Trash", deleted.name))
+                .child(format!("“{name}” is in the Trash"))
                 // Put this inside it:
                 .child(
                     // Start a box.
@@ -592,30 +652,4 @@ impl WritingPage {
                 ),
         )
     }
-}
-
-// Makes one choice in the menu.
-fn menu_row(id: &'static str, label: &'static str) -> impl Clickable {
-    // Start a box.
-    div()
-        // Give it the name we were given.
-        .id(id)
-        // Let our tests find it.
-        .test_support()
-        // Make it 34 points tall.
-        .h(px(34.))
-        // Leave 12 points inside it, on the left and right.
-        .px(px(12.))
-        // Lay its contents out in a line.
-        .flex()
-        // Line them up along the middle.
-        .items_center()
-        // Round its corners by 6 points.
-        .rounded(px(6.))
-        // Show the hand pointer over it.
-        .cursor_pointer()
-        // Fill it with the chosen colour while the mouse is over it.
-        .hover(|style| style.bg(color(SELECTED)))
-        // Write what it does.
-        .child(label)
 }

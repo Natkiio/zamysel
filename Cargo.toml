@@ -6,6 +6,7 @@ rust-version = "1.100" # GPUI 0.3 needs it
 
 [dependencies]
 gpui-kit = "1.2.0"
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] } # makes portraits smaller; the UI toolkit already uses it
 jiff = "1.1.1" # dates; the UI toolkit already uses it
 markdown = "1.0.0" # finds bold, italics and headings; the UI toolkit already uses it
 serde = { version = "1.0.230", features = ["derive"] }
