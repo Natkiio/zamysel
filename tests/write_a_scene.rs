@@ -391,12 +391,18 @@ impl Writer {
         );
     }
 
-    // Scrolls by this much.
+    // Scrolls by this much, with the mouse over the text.
     fn scrolls(&mut self, by: f32) {
+        // That is in the middle of the window.
+        self.scrolls_at(600., by);
+    }
+
+    // Scrolls by this much, with the mouse this far from the left.
+    fn scrolls_at(&mut self, x: f32, by: f32) {
         // In the window:
         self.acts(|window, cx| {
-            // Choose a place over the text.
-            let position = point(px(600.), px(500.));
+            // Choose a place at that distance.
+            let position = point(px(x), px(500.));
             // Send it
             window.dispatch_event(
                 // the mouse,
@@ -426,12 +432,12 @@ impl Writer {
         });
     }
 
-    // Makes the window as tall as this.
-    fn resizes(&mut self, tall: f32) {
+    // Makes the window this wide and this tall.
+    fn resizes(&mut self, wide: f32, tall: f32) {
         // In the window:
         self.acts(|window, cx| {
             // change its size,
-            window.resize(size(px(1200.), px(tall)));
+            window.resize(size(px(wide), px(tall)));
             // and say so, as the Mac would.
             window.bounds_changed(cx);
         });
@@ -478,6 +484,53 @@ impl Writer {
         let points = |y: u32| (y - down.start) as f32 / scale;
         // Hand back both, and how tall the box is.
         (points(first), points(last), bounds.size.height.into())
+    }
+
+    /// The middle of the story's scrollbar, and how far the page's right edge is from it.
+    /// It has to be beside the text, and not on top of it.
+    fn story_scrollbar(&mut self) -> (Point<Pixels>, f32) {
+        // Start with nothing.
+        let (mut text, mut row, mut wide) = (Bounds::default(), Bounds::default(), px(0.));
+        // Look at the page:
+        self.acts(|window, _| {
+            // find the text,
+            text = window.find("story").bounds();
+            // the whole row that it is in,
+            row = window.find("story-row").bounds();
+            // and how wide the window is.
+            wide = window.viewport_size().width;
+        });
+        // Take a picture of the page.
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // See how many dots there are to a point.
+        let scale = picture.width() as f32 / f32::from(wide);
+        // Turn a place on the page into dots.
+        let dots = |place: Pixels| (f32::from(place) * scale) as u32;
+        // This is the colour of the page.
+        let page = picture.get_pixel(4, 4).0;
+        // Nothing is found yet.
+        let mut bar: Option<(u32, u32, u32, u32)> = None;
+        // Go across the space beside the text,
+        for x in dots(text.right())..dots(row.right()) {
+            // and down it.
+            for y in dots(row.top())..dots(row.bottom()) {
+                // If this dot isn't the colour of the page:
+                if picture.get_pixel(x, y).0 != page {
+                    // it is part of the bar, so stretch what we have to there.
+                    let (left, top, right, bottom) = bar.unwrap_or((x, y, x, y));
+                    // Keep the furthest places.
+                    bar = Some((left.min(x), top.min(y), right.max(x), bottom.max(y)));
+                }
+            }
+        }
+        // There should be a bar.
+        let (left, top, right, bottom) = bar.expect("a scrollbar beside the text");
+        // Turn two places into the point between them.
+        let middle = |a: u32, b: u32| px((a + b) as f32 / 2. / scale);
+        // This is the middle of the bar.
+        let middle = point(middle(left, right), middle(top, bottom));
+        // Hand it back, with how far it is from the edge.
+        (middle, (row.right() - middle.x).into())
     }
 
     /// The last row in sight has four free rows below it.
@@ -1422,7 +1475,7 @@ fn scrolls_past_the_end() {
     // Save a picture called “48-past-the-end”.
     writer.takes_picture("48-past-the-end");
     // Make the window lower.
-    writer.resizes(600.);
+    writer.resizes(1200., 600.);
     // Scroll much too far again.
     writer.scrolls(-9000.);
     // The story's box is lower now,
@@ -1430,7 +1483,7 @@ fn scrolls_past_the_end() {
     // and the last line stops in the middle of that.
     writer.ends_halfway("in a lower window");
     // Make the window as it was.
-    writer.resizes(820.);
+    writer.resizes(1200., 820.);
     // Scroll much too far again.
     writer.scrolls(-9000.);
     // The last line is in the middle again.
@@ -1499,6 +1552,60 @@ fn scrolls_past_the_end() {
     writer.presses("cmd-down");
     // It looks the same.
     writer.has_room_below("opened again");
+
+    // With both panels open, the scrollbar is at the edge of the page.
+    let (open, away) = writer.story_scrollbar();
+    // That is right beside the panel.
+    assert!(away < 20., "the scrollbar is {away} points from the panel");
+    // Close the panel,
+    writer.clicks("toggle-panel");
+    // and the list of scenes.
+    writer.clicks("toggle-sidebar");
+    // See how long a line is now.
+    let (left, right) = writer.sides_of("story");
+    // This is the usual length, with 12 points on both sides.
+    assert_eq!(right - left, 714.);
+    // See where the scrollbar is.
+    let (closed, away) = writer.story_scrollbar();
+    // It went along with the edge,
+    assert!(closed.x > open.x + px(200.), "{open:?} to {closed:?}");
+    // and is as close to it.
+    assert!(away < 20., "the scrollbar is {away} points from the edge");
+    // Save a picture called “49-scrollbar-at-the-edge”.
+    writer.takes_picture("49-scrollbar-at-the-edge");
+    // Make the window much wider.
+    writer.resizes(1700., 820.);
+    // See how long a line is there.
+    let (left, right) = writer.sides_of("story");
+    // It is still the same.
+    assert_eq!(right - left, 714., "a wider window has the same lines");
+    // The scrollbar went to the edge again.
+    assert!(writer.story_scrollbar().1 < 20., "in a wider window");
+    // Turn typewriter mode on.
+    writer.presses("cmd-shift-t");
+    // See how long a line is there.
+    let (left, right) = writer.sides_of("story");
+    // It is the same too.
+    assert_eq!(right - left, 714., "typewriter mode has the same lines");
+    // Turn it off again.
+    writer.presses("cmd-shift-t");
+
+    // Scroll to the end with the mouse beside the text, far to the left.
+    writer.scrolls_at(100., -9000.);
+    // That works as well as over the text.
+    writer.ends_halfway("scrolling beside the text");
+    // Find the scrollbar.
+    let (bar, _) = writer.story_scrollbar();
+    // Drag it all the way up.
+    writer.acts(|window, cx| window.drag(bar, point(bar.x, px(0.)), cx));
+    // See where the scrollbar is now.
+    let (top, _) = writer.story_scrollbar();
+    // It went up,
+    assert!(top.y < bar.y - px(200.), "{bar:?} to {top:?}");
+    // and the page went with it, so the whole box is full of text.
+    let (_, last, height) = writer.story_rows();
+    // The lowest row in sight is near the bottom edge.
+    assert!(height - last < 29., "dragging the scrollbar moves the page");
 }
 
 /// Makes words bold and italic, and makes headings, in every way there is.

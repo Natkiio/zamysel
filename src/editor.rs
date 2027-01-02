@@ -588,6 +588,14 @@ impl Editor {
         self.bounds.top() - self.scroll.by()
     }
 
+    /// The scrollbar, for the page to put at its own edge.
+    pub fn scrollbar(&self) -> Scrollbar {
+        // It shares the numbers with the story,
+        Scrollbar::vertical(&self.scroll)
+            // but it goes where the page puts it, and not beside the text.
+            .viewport_from_layout()
+    }
+
     /// Scrolls by hand.
     pub fn scroll_by(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         // Move the story by as much.
@@ -1947,11 +1955,6 @@ impl Render for Editor {
             .size_full()
             // The story,
             .child(story)
-            // its scrollbar, which typewriter mode doesn't need,
-            .when(!self.typewriter, |root| {
-                // on top of the right edge,
-                root.child(Scrollbar::vertical(&self.scroll))
-            })
             // and the format menu, if it is open.
             .children(self.format_menu(window, cx))
     }
