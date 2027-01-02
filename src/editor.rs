@@ -114,6 +114,8 @@ gpui_kit::actions!(
 
 // How tall a row of the story is.
 const ROW: f32 = 29.;
+// How many rows stay free below the cursor while writing.
+const FREE_ROWS: f32 = 4.;
 // How long the cursor stays on, and then off.
 const BLINK: Duration = Duration::from_millis(500);
 // How wide the format menu is.
@@ -303,7 +305,7 @@ struct Scroll(Rc<Cell<Scrolled>>);
 struct Scrolled {
     // how far the story is scrolled,
     by: Pixels,
-    // how tall all of it is,
+    // how tall all of it is, with the space after the end,
     height: Pixels,
     // and where the box is on the page.
     bounds: Bounds<Pixels>,
@@ -474,6 +476,8 @@ pub struct Editor {
     scroll: Scroll,
     // The cursor has moved, so it should be brought into view.
     follow: bool,
+    // And then some rows stay free below it, which the mouse doesn't need.
+    roomy: bool,
     // Typewriter mode is on: the cursor's row stays in the middle of the window.
     typewriter: bool,
     // Except after scrolling or clicking, until the next key.
@@ -527,6 +531,8 @@ impl Editor {
             scroll: Scroll::default(),
             // but going to where the cursor is,
             follow: true,
+            // with some rows free below it,
+            roomy: true,
             // in the usual mode,
             typewriter: false,
             // following the cursor,
@@ -568,8 +574,10 @@ impl Editor {
         self.typewriter = on;
         // Go to the cursor.
         self.held = false;
-        // Also in the usual mode.
+        // Also in the usual mode,
         self.follow = true;
+        // with some rows free below it.
+        self.roomy = true;
         // Ask for this to be drawn again.
         cx.notify();
     }
@@ -839,8 +847,10 @@ impl Editor {
 
     // Shows where the cursor is now.
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Bring it into view.
+        // Bring it into view,
         self.follow = true;
+        // with some rows free below it.
+        self.roomy = true;
         // In typewriter mode, back to the middle.
         self.held = false;
         // If something is being looked for:
@@ -868,6 +878,8 @@ impl Editor {
         self.held = true;
         // unless the mouse was dragged past the edge.
         self.follow = !self.typewriter || self.dragging;
+        // For the same reason, a click near the bottom edge doesn't make room below it.
+        self.roomy = false;
     }
 
     // Shows the cursor, and makes it blink from now on.
@@ -1179,8 +1191,17 @@ impl Editor {
                 scroll = y + (height - bounds.size.height) / 2.;
             }
         } else if follow {
-            // If not, scroll up if it is above the box, or down if it is below.
-            scroll = scroll.min(y).max(y + height - bounds.size.height);
+            // If not, see how much should stay free below the cursor:
+            let room = match self.roomy {
+                // a few rows, but in a low box never more than puts it in the middle,
+                true => px(FREE_ROWS * ROW).min((bounds.size.height - height) / 2.),
+                // or nothing after using the mouse.
+                false => px(0.),
+            };
+            // A box lower than one row has no room at all.
+            let room = room.max(px(0.));
+            // Scroll up if it is above the box, or down if it is too low.
+            scroll = scroll.min(y).max(y + height + room - bounds.size.height);
         }
         // Find how far it can be scrolled:
         let (least, most) = match (self.typewriter, self.laid.first(), self.laid.last()) {
@@ -1191,15 +1212,26 @@ impl Editor {
                 // and the last one here,
                 top - last.row_height / 2. - middle,
             ),
-            // and usually it stops at the start and at the end.
-            _ => (px(0.), (top - bounds.size.height).max(px(0.))),
+            // and usually it stops at the start,
+            (false, _, Some(last)) => (
+                // which is here,
+                px(0.),
+                // and when the last row is in the middle of the box,
+                (top - (last.row_height + bounds.size.height) / 2.)
+                    // but never before that row can be seen,
+                    .max(top - bounds.size.height)
+                    // and a short scene stays where it is.
+                    .max(px(0.)),
+            ),
+            // Without any rows there is nothing to scroll.
+            _ => (px(0.), px(0.)),
         };
         // Remember all of it, in whole points so that the letters stay sharp:
         self.scroll.0.set(Scrolled {
             // how far it is scrolled,
             by: scroll.min(most).max(least).round(),
-            // how tall the story is,
-            height: top,
+            // how tall it is, with the space that can be scrolled after the end,
+            height: most + bounds.size.height,
             // and where the box is.
             bounds,
         });

@@ -426,6 +426,86 @@ impl Writer {
         });
     }
 
+    // Makes the window as tall as this.
+    fn resizes(&mut self, tall: f32) {
+        // In the window:
+        self.acts(|window, cx| {
+            // change its size,
+            window.resize(size(px(1200.), px(tall)));
+            // and say so, as the Mac would.
+            window.bounds_changed(cx);
+        });
+    }
+
+    /// The first and last rows of the story in sight, and how tall its box is.
+    /// All are in points, counted from the top of the box.
+    fn story_rows(&mut self) -> (f32, f32, f32) {
+        // Start with an empty box.
+        let mut bounds = Bounds::default();
+        // The window can have any size here.
+        let mut tall = px(0.);
+        // Look at the page:
+        self.acts(|window, _| {
+            // find where the story is,
+            bounds = window.find("story").bounds();
+            // and how tall the window is.
+            tall = window.viewport_size().height;
+        });
+        // Take a picture of the page.
+        let picture = self.cx.capture_screenshot(self.window).unwrap();
+        // See how many dots there are to a point.
+        let scale = picture.height() as f32 / f32::from(tall);
+        // Turn a place on the page into dots.
+        let dots = |place: Pixels| (f32::from(place) * scale) as u32;
+        // These are the dots across the box,
+        let across = dots(bounds.left())..dots(bounds.right());
+        // and these are the ones down it.
+        let down = dots(bounds.top())..dots(bounds.bottom()).min(picture.height());
+        // Keep the rows of dots where at least one is almost white, like letters are.
+        let mut rows = down.clone().filter(|&y| {
+            // Look at each dot in the row.
+            across
+                // Use the same dots for every row.
+                .clone()
+                // The scrollbar is greyer than this.
+                .any(|x| picture.get_pixel(x, y).0[..3].iter().all(|&c| c > 235))
+        });
+        // Take the first one.
+        let first = rows.next().expect("some text in sight");
+        // Take the last one, or the same one if there are no more.
+        let last = rows.next_back().unwrap_or(first);
+        // Turn a row of dots into points from the top of the box.
+        let points = |y: u32| (y - down.start) as f32 / scale;
+        // Hand back both, and how tall the box is.
+        (points(first), points(last), bounds.size.height.into())
+    }
+
+    /// The last row in sight has four free rows below it.
+    fn has_room_below(&mut self, when: &str) {
+        // Find that row.
+        let (_, last, height) = self.story_rows();
+        // See how much is free below it.
+        let free = height - last;
+        // Four rows are 116 points, and letters end a little above the end of their row.
+        assert!(
+            (112. ..128.).contains(&free),
+            "{when}: {free} points are free"
+        );
+    }
+
+    /// The last row in sight is in the middle of the story's box.
+    fn ends_halfway(&mut self, when: &str) {
+        // Find that row.
+        let (_, last, height) = self.story_rows();
+        // See how far the end of it is from the middle.
+        let off = last - height / 2.;
+        // That is half a row, or a little less.
+        assert!(
+            (4. ..18.).contains(&off),
+            "{when}: {off} points below the middle"
+        );
+    }
+
     // Presses Cmd-O and picks this folder. Nothing means changing their mind.
     fn picks(&mut self, folder: &Path) {
         // SAFETY: nothing else is running that reads the environment.
@@ -455,13 +535,15 @@ impl Writer {
 
 // The test starts here.
 /// The parts of this test. They share nothing, so they can run side by side.
-const PARTS: [(&str, fn()); 12] = [
+const PARTS: [(&str, fn()); 13] = [
     // Making a project and writing in it.
     ("writes", writes_a_scene),
     // Moving, renaming and deleting scenes.
     ("manages", manages_scenes),
     // Typewriter mode.
     ("typewriter", writes_in_typewriter_mode),
+    // The space after the end of a scene.
+    ("space", scrolls_past_the_end),
     // Bold, italics and headings.
     ("markdown", writes_markdown),
     // The Edit menu.
@@ -1279,6 +1361,144 @@ fn writes_in_typewriter_mode() {
             // it should end with what was typed.
             .ends_with("The last line.! More.")
     );
+}
+
+/// Scrolls past the end of an empty, a short and a long scene.
+fn scrolls_past_the_end() {
+    // Make a temporary folder that cleans itself up.
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the projects in a folder inside it.
+    let library = dir.path().join("Zamysel");
+    // The scene will be here.
+    let scene = library.join("Book/Chapter 1/Scene 1.md");
+    // Read what is saved.
+    let read = || fs::read_to_string(&scene).unwrap();
+    // Open Zamysel with that library.
+    let mut writer = Writer::opens_zamysel(&library);
+    // Make a project.
+    writer.clicks("new-project");
+    // Give it a name.
+    writer.types("Book");
+    // Press Enter.
+    writer.presses("enter");
+
+    // An empty scene stays where it is, or the cursor would go out of sight.
+    let before = writer.story_rows();
+    // Scroll much too far.
+    writer.scrolls(-9000.);
+    // Nothing moved.
+    assert_eq!(writer.story_rows(), before, "an empty scene stays still");
+
+    // A short scene stays where it is too.
+    writer.types("One line.\nAnother line.\nA third line.");
+    // See where it is.
+    let before = writer.story_rows();
+    // Scroll much too far.
+    writer.scrolls(-9000.);
+    // Nothing moved.
+    assert_eq!(writer.story_rows(), before, "a short scene stays still");
+
+    // Paste many more lines,
+    let long = "\nA line about nothing at all.".repeat(60);
+    // like this.
+    writer.acts(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(long.clone())));
+    // They are put at the end.
+    writer.presses("cmd-v");
+    // The last line isn't against the bottom edge.
+    writer.has_room_below("after pasting");
+    // Write one more line.
+    writer.presses("enter");
+    // Give it some words.
+    writer.types("The last line.");
+    // That has as much room.
+    writer.has_room_below("on a new line");
+    // Save a picture called “47-room-below”.
+    writer.takes_picture("47-room-below");
+
+    // Scroll much too far.
+    writer.scrolls(-9000.);
+    // The last line stops in the middle.
+    writer.ends_halfway("scrolled to the end");
+    // Save a picture called “48-past-the-end”.
+    writer.takes_picture("48-past-the-end");
+    // Make the window lower.
+    writer.resizes(600.);
+    // Scroll much too far again.
+    writer.scrolls(-9000.);
+    // The story's box is lower now,
+    assert!(writer.story_rows().2 < 500., "the window is lower");
+    // and the last line stops in the middle of that.
+    writer.ends_halfway("in a lower window");
+    // Make the window as it was.
+    writer.resizes(820.);
+    // Scroll much too far again.
+    writer.scrolls(-9000.);
+    // The last line is in the middle again.
+    writer.ends_halfway("in a taller window");
+    // Write there.
+    writer.types(" It");
+    // The page stays where it is.
+    writer.ends_halfway("writing there");
+    // Click in the empty space below.
+    writer.acts(|window, cx| {
+        // Find out how big the box is.
+        let size = window.find("story").bounds().size;
+        // Click near the bottom of it.
+        window.click_at("story", point(size.width / 2., size.height - px(30.)), cx);
+    });
+    // The page still stays where it is.
+    writer.ends_halfway("clicking below the end");
+    // Write again.
+    writer.types(" ends.");
+    // Wait until it is saved.
+    writer.waits(2);
+    // This is all that was written.
+    let whole = format!("One line.\nAnother line.\nA third line.{long}\nThe last line. It ends.");
+    // The words went to the end, and the space isn't in the file.
+    assert_eq!(read().trim_end_matches('\n'), whole);
+    // At most one line break follows them.
+    assert!(read().len() <= whole.len() + 1, "no empty lines are added");
+
+    // Go to the start, and a little down from there.
+    writer.presses("cmd-up");
+    // This is less than two rows.
+    writer.scrolls(-50.);
+    // See where the rows are.
+    let (before, ..) = writer.story_rows();
+    // Click on the lowest row.
+    writer.acts(|window, cx| {
+        // Find out how tall the box is.
+        let height = window.find("story").bounds().size.height;
+        // Click far to the left, just above the bottom edge.
+        window.click_at("story", point(px(3.), height - px(40.)), cx);
+    });
+    // The page doesn't move away from under the mouse.
+    assert_eq!(
+        writer.story_rows().0,
+        before,
+        "a click doesn't move the page"
+    );
+
+    // Go to the end.
+    writer.presses("cmd-down");
+    // That makes room again.
+    writer.has_room_below("going to the end");
+    // Turn typewriter mode on,
+    writer.presses("cmd-shift-t");
+    // and off again.
+    writer.presses("cmd-shift-t");
+    // That left the last line higher up, where it can stay.
+    let (_, last, height) = writer.story_rows();
+    // So there is at least as much room.
+    assert!(height - last > 112., "after typewriter mode");
+    // Open Zamysel again.
+    writer.presses("cmd-shift-h");
+    // Go back to the scene.
+    writer.clicks("carry-on");
+    // Go to its end.
+    writer.presses("cmd-down");
+    // It looks the same.
+    writer.has_room_below("opened again");
 }
 
 /// Makes words bold and italic, and makes headings, in every way there is.
