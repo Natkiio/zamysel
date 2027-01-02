@@ -71,6 +71,9 @@ fn lock(file: &Mutex<SceneFile>) -> MutexGuard<'_, SceneFile> {
 
 /// Words reach the disk at most this long after they're typed.
 const SAVE_EVERY: Duration = Duration::from_secs(1);
+// How wide the box for the story is, with 12 points on both sides of the text.
+// Typewriter mode uses it too, so that the lines stay the same.
+pub(crate) const COLUMN: f32 = 714.;
 // How long to wait after a save that failed: 5 seconds.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
@@ -2358,7 +2361,7 @@ impl WritingPage {
     }
 
     // Draws the page to write on.
-    fn page(&self) -> impl IntoElement {
+    fn page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // Take the chapter's name.
         let chapter = self.project.scenes[self.current].chapter().to_string();
         // Start a box.
@@ -2373,8 +2376,6 @@ impl WritingPage {
             .flex_col()
             // Line them up along the middle.
             .items_center()
-            // Leave 24 points inside it, on the left and right.
-            .px(px(24.))
             // Put this inside it:
             .child(
                 // Start a box.
@@ -2390,52 +2391,95 @@ impl WritingPage {
             )
             // Put this inside it:
             .child(
-                // Start a box.
+                // Start a box as wide as the page.
                 div()
-                    // Name it “scene-name”.
-                    .id("scene-name")
-                    // Let our tests find it.
-                    .test_support()
                     // Make it as wide as it can be.
                     .w_full()
-                    // Never let it be wider than 714 points.
-                    .max_w(px(714.))
-                    // Leave 18 points of space below it.
-                    .mb(px(18.))
-                    // Put this inside it:
+                    // Lay its contents out in a line,
+                    .flex()
+                    // in the middle.
+                    .justify_center()
+                    // Leave 24 points inside it, on the left and right.
+                    .px(px(24.))
+                    // Put the name in it:
                     .child(
-                        // Under it, the box for the scene's name.
-                        Input::new(&self.scene.name)
-                            // Leave out the toolkit's own box around it.
-                            .appearance(false)
-                            // Tell screen readers it is “Scene name”.
-                            .aria_label("Scene name")
-                            // Make it 52 points tall.
-                            .h(px(52.))
-                            // Centre the text.
-                            .text_center()
-                            // Make the text 40 points in size.
-                            .text_size(px(40.))
-                            // Make each line 52 points tall.
-                            .line_height(px(52.)),
+                        // Start a box.
+                        div()
+                            // Name it “scene-name”.
+                            .id("scene-name")
+                            // Let our tests find it.
+                            .test_support()
+                            // Make it as wide as it can be.
+                            .w_full()
+                            // Never let it be wider than the story.
+                            .max_w(px(COLUMN))
+                            // Leave 18 points of space below it.
+                            .mb(px(18.))
+                            // Put this inside it:
+                            .child(
+                                // Under it, the box for the scene's name.
+                                Input::new(&self.scene.name)
+                                    // Leave out the toolkit's own box around it.
+                                    .appearance(false)
+                                    // Tell screen readers it is “Scene name”.
+                                    .aria_label("Scene name")
+                                    // Make it 52 points tall.
+                                    .h(px(52.))
+                                    // Centre the text.
+                                    .text_center()
+                                    // Make the text 40 points in size.
+                                    .text_size(px(40.))
+                                    // Make each line 52 points tall.
+                                    .line_height(px(52.)),
+                            ),
                     ),
             )
             // Put this inside it:
             .child(
-                // Then the story, not too wide to read,
+                // Then a box for the story, as wide as the page.
                 div()
+                    // Name it “story-row”.
+                    .id("story-row")
+                    // Let our tests find it.
+                    .test_support()
+                    // Let the scrollbar be placed from its corners.
+                    .relative()
                     // Make it as wide as it can be.
                     .w_full()
-                    // Never let it be wider than 714 points.
-                    .max_w(px(714.))
                     // Let it take up the free space.
                     .flex_1()
                     // Let it shrink in height if it has to.
                     .min_h_0()
-                    // Make the text 20 points in size.
-                    .text_size(px(20.))
-                    // Put the story in it.
-                    .child(self.scene.editor.clone()),
+                    // Lay its contents out in a line,
+                    .flex()
+                    // in the middle.
+                    .justify_center()
+                    // Leave 24 points inside it, on the left and right.
+                    .px(px(24.))
+                    // When the writer scrolls beside the text:
+                    .on_scroll(cx.listener(|page, event: &ScrollEvent, _, cx| {
+                        // Take another handle on the box for the story.
+                        let editor = page.editor().clone();
+                        // Scroll it.
+                        editor.update(cx, |editor, cx| editor.scroll_by(event, cx));
+                    }))
+                    // Put the story in it:
+                    .child(
+                        // Start a box that isn't too wide to read.
+                        div()
+                            // Make it as wide as it can be.
+                            .w_full()
+                            // Every full line is this long, however wide the page is.
+                            .max_w(px(COLUMN))
+                            // Make it as tall as it can be.
+                            .h_full()
+                            // Make the text 20 points in size.
+                            .text_size(px(20.))
+                            // Put the story in it.
+                            .child(self.scene.editor.clone()),
+                    )
+                    // Its scrollbar is at the edge of the page, not of the text.
+                    .child(self.scene.editor.read(cx).scrollbar()),
             )
     }
 }
@@ -2661,7 +2705,9 @@ impl Render for WritingPage {
                                 // the characters,
                                 Shown::Characters => middle.child(self.characters.clone()),
                                 // or the open scene, with the bar for finding words above it.
-                                Shown::Scene => middle.children(self.find_row()).child(self.page()),
+                                Shown::Scene => {
+                                    middle.children(self.find_row()).child(self.page(cx))
+                                }
                             }),
                     )
                     // If the panel is open:

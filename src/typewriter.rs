@@ -16,8 +16,8 @@ use gpui_kit::{
 use crate::{
     // These are the colours,
     style::*,
-    // and this is the page.
-    writing::{Shown, WritingPage},
+    // and this is the page, with the width of its text.
+    writing::{COLUMN, Shown, WritingPage},
 };
 
 /// The strip above the page, with the project's title.
@@ -132,8 +132,8 @@ impl WritingPage {
                     .relative()
                     // Make it as wide as it can be.
                     .w_full()
-                    // Never let it be wider than 714 points.
-                    .max_w(px(714.))
+                    // The lines are as long as on the usual page.
+                    .max_w(px(COLUMN))
                     // Make it as tall as it can be.
                     .h_full()
                     // Put the story in it.
